@@ -24,7 +24,7 @@ from frappe import _
 from frappe.utils import validate_email_address
 from werkzeug.wrappers import Response
 
-from rarebooks_control import pool, registry, removal, removal_mail
+from rarebooks_control import analytics, pool, registry, removal, removal_mail
 from rarebooks_control.destinations import post
 from rarebooks_control.providers import cloudflare
 from rarebooks_control.registry import SubdomainCheckUnavailable
@@ -181,6 +181,8 @@ def request_site() -> Response:
 			"status": "Queued",
 			"attempts": 0,
 			"requested_on": utc_now(),
+			# The marketing site's anonymous id, kept only when it has the expected form (spec 0027 AC-17).
+			"posthog_distinct_id": analytics.valid_distinct_id(body.get("posthog_distinct_id")),
 		}
 	)
 	try:
@@ -190,6 +192,7 @@ def request_site() -> Response:
 		frappe.db.rollback()
 		frappe.clear_messages()
 		return _after_duplicate(call, clerk_user_id, values["email_key"], label)
+	analytics.queue_event("site_requested", signup=row, moment=row.requested_on)
 	frappe.db.commit()
 	queue_claim(row.name)
 	return _answer(call, _summary(row.name))
@@ -329,7 +332,11 @@ def fail_if_slow(signup: str):
 	row = frappe.get_doc(SIGNUP, signup, for_update=True)
 	if row.status != "Preparing" or not row.claimed_on or utc_now() - row.claimed_on < READY_WAIT:
 		return
-	fail_signup(row, [_("The site wasn't Ready 2 hours after its claim at {0} UTC.").format(row.claimed_on)])
+	fail_signup(
+		row,
+		[_("The site wasn't Ready 2 hours after its claim at {0} UTC.").format(row.claimed_on)],
+		"timeout",
+	)
 
 
 def discard_missing(signup: str):
@@ -508,7 +515,9 @@ def run_owner_step(signup: str):
 		row.attempts = (row.attempts or 0) + 1
 		if row.attempts >= OWNER_TRIES:
 			fail_signup(
-				row, [_("The owner step failed {0} times. Last answer: {1}").format(OWNER_TRIES, reason)]
+				row,
+				[_("The owner step failed {0} times. Last answer: {1}").format(OWNER_TRIES, reason)],
+				"owner_step",
 			)
 		else:
 			row.save(ignore_permissions=True)
@@ -531,19 +540,21 @@ def mark_ready(site: str):
 	row.ready_on = utc_now()
 	_start_notice(row, "Ready")
 	row.save(ignore_permissions=True)
+	analytics.queue_event("site_ready", site=frappe.get_doc("Books Hosted Site", site), moment=row.ready_on)
 
 
 def fail_signup_of_site(site: str, lines: list[str]):
 	"""The claimed site's domain failed (AC-17): its request fails, with this one email instead of spec 0012's."""
 	name = frappe.db.get_value(SIGNUP, {"hosted_site": site}, "name", for_update=True)
 	if name:
-		fail_signup(frappe.get_doc(SIGNUP, name), lines)
+		fail_signup(frappe.get_doc(SIGNUP, name), lines, "domain")
 
 
-def fail_signup(row, lines: list[str]):
+def fail_signup(row, lines: list[str], kind: str):
 	"""Failed with its reason, one ops email, the Failed notice, and a Discard case for the claimed site (AC-17,
 	AC-19). The row is saved, not committed. A Released row is final too (spec 0016 AC-7), so its old site's
-	domain failure never fails it."""
+	domain failure never fails it. `kind` (timeout, owner_step or domain) is all analytics sends of the reason,
+	never the text (spec 0027 AC-14)."""
 	if row.status in ("Ready", "Failed", RELEASED):
 		return
 	row.status = "Failed"
@@ -562,6 +573,8 @@ def fail_signup(row, lines: list[str]):
 			],
 		)
 	row.save(ignore_permissions=True)
+	site = frappe.get_doc("Books Hosted Site", row.hosted_site) if row.hosted_site else None
+	analytics.queue_event("signup_failed", site=site, signup=row, props={"reason_kind": kind})
 
 
 def _start_notice(row, status: str):

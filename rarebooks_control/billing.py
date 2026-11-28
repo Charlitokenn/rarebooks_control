@@ -16,7 +16,7 @@ from frappe.utils import get_datetime, get_url, getdate, now_datetime
 from werkzeug.utils import redirect
 from werkzeug.wrappers import Response
 
-from rarebooks_control import push
+from rarebooks_control import analytics, push
 from rarebooks_control.alerts import send_ops
 from rarebooks_control.providers import clickpesa, paypal
 from rarebooks_control.signing import parse_issued_at, utc_now
@@ -78,7 +78,9 @@ def new_checkout(row, plan, return_url: str, token_hash: str):
 		checkout.paypal_subscription_id, checkout.provider_url = paypal.create_subscription(
 			paypal_plan_id, row.name, returned_url(), start_time, BRAND_NAME
 		)
-		return checkout.insert(ignore_permissions=True)
+		checkout.insert(ignore_permissions=True)
+		_queue_checkout_started(row, plan, checkout)
+		return checkout
 	checkout.order_reference = order_reference(checkout.name)
 	# Persist the allocation before the external side effect. A lost response leaves an order
 	# that webhooks and reconciliation can confirm; never generate this reference again.
@@ -87,7 +89,19 @@ def new_checkout(row, plan, return_url: str, token_hash: str):
 	checkout.provider_url = clickpesa.create_checkout_link(
 		checkout.order_reference, whole_amount(plan.amount), plan.currency, row.owner_email
 	)
-	return checkout.save(ignore_permissions=True)
+	checkout.save(ignore_permissions=True)
+	# After the link call: a failed call rolls back and sends nothing (spec 0027 AC-14).
+	_queue_checkout_started(row, plan, checkout)
+	return checkout
+
+
+def _queue_checkout_started(row, plan, checkout):
+	analytics.queue_event(
+		"checkout_started",
+		site=row,
+		props={"provider": plan.provider, "plan": plan.name, "billing_period": plan.billing_period},
+		moment=checkout.creation,
+	)
 
 
 def order_reference(checkout_name: str) -> str:
@@ -207,6 +221,8 @@ def apply_clickpesa(row, checkout, payment):
 	checkout.save(ignore_permissions=True)
 
 	paid_until_before = row.paid_until
+	# Read before the update overwrites it (spec 0027 AC-14).
+	is_renewal = bool(row.last_payment_on)
 	paid_until = clickpesa_paid_until(row.paid_until, checkout.paid_on, row.trial_ends_on, row.time_zone)
 	if row.paid_until and getdate(row.paid_until) > paid_until:
 		paid_until = getdate(row.paid_until)
@@ -221,6 +237,17 @@ def apply_clickpesa(row, checkout, payment):
 		}
 	)
 	row.save(ignore_permissions=True)
+	currency = payment.get("collectedCurrency")
+	queue_payment_confirmed(
+		row,
+		"ClickPesa",
+		checkout.plan,
+		"Yearly",
+		decimal_amount(payment.get("collectedAmount")),
+		currency,
+		is_renewal,
+		checkout.paid_on,
+	)
 	# One receipt for a payment that moved `paid_until` (AC-19).
 	if not paid_until_before or getdate(paid_until_before) != getdate(paid_until):
 		send_receipt(
@@ -501,6 +528,9 @@ def apply_paypal(row, subscription: dict, plan, payment: dict | None, checkout) 
 	"""Write what PayPal said. A provider never moves `paid_until` earlier (AC-10). True when a pushed
 	field changed."""
 	before = site_state(row)
+	# Read before the update overwrites them (spec 0027 AC-14).
+	is_renewal = bool(row.last_payment_on)
+	auto_renewed = bool(row.auto_renews)
 	row.update(
 		{
 			"provider": "PayPal",
@@ -522,9 +552,43 @@ def apply_paypal(row, subscription: dict, plan, payment: dict | None, checkout) 
 	# BooksHostedSite.before_save bumps `state_version` and queues the push when a pushed field changed.
 	changed = site_state(row) != before
 	row.save(ignore_permissions=True)
+	if payment:
+		queue_payment_confirmed(
+			row,
+			"PayPal",
+			plan.name,
+			plan.billing_period,
+			payment["amount"],
+			payment["currency"],
+			is_renewal,
+			payment["time"],
+		)
+	if auto_renewed and not row.auto_renews:
+		analytics.queue_event(
+			"auto_renew_ended",
+			site=row,
+			props={"paypal_status": str(subscription.get("status") or "").lower()},
+		)
 	if payment and site_state(row)["paid_until"] != before["paid_until"]:
 		send_receipt(row, plan.name, payment["amount"], payment["currency"])
 	return changed
+
+
+def queue_payment_confirmed(row, provider, plan, billing_period, amount, currency, is_renewal, paid_on):
+	"""RareBooks' own subscription payment, never an amount from a shop's books (spec 0027 AC-14)."""
+	analytics.queue_event(
+		"payment_confirmed",
+		site=row,
+		props={
+			"provider": provider,
+			"plan": plan,
+			"billing_period": billing_period,
+			"currency": currency,
+			"is_renewal": is_renewal,
+			"amount": analytics.amount_text(amount, currency),
+		},
+		moment=paid_on,
+	)
 
 
 def _created(subscription: dict):

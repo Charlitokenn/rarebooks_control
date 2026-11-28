@@ -31,6 +31,7 @@ class BooksSignup(Document):
 		first_name: DF.Data
 		hosted_site: DF.Link | None
 		last_name: DF.Data | None
+		posthog_distinct_id: DF.Data | None
 		notified_status: DF.Data | None
 		notify_alerted_on: DF.Datetime | None
 		notify_started_on: DF.Datetime | None

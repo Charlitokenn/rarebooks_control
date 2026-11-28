@@ -56,5 +56,7 @@ scheduler_events = {
 		"rarebooks_control.reconcile.daily",
 		"rarebooks_control.removal_mail.daily",
 		"rarebooks_control.bulk_import.clear_old_rows",
+		# Spec 0027 AC-15: trials that ended unpaid and periods that lapsed, by each site's own day.
+		"rarebooks_control.analytics.daily",
 	],
 }

@@ -977,6 +977,10 @@ def mark_removed(case):
 		row.status = "Removed"
 		row.removed_on = now
 		row.save(ignore_permissions=True)
+		# Only the first time: a repeat sends nothing (spec 0027 AC-14).
+		from rarebooks_control import analytics
+
+		analytics.queue_event("site_removed", site=row, moment=now)
 	# Spec 0013 AC-5: the only place the domain cleanup starts, in the transaction that removes the row; a
 	# repeat changes nothing.
 	from rarebooks_control.registry import start_domain_cleanup

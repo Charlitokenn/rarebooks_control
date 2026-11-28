@@ -21,6 +21,7 @@
   "hosted_site",
   "failed_reason",
   "column_break_status",
+  "posthog_distinct_id",
   "requested_on",
   "claimed_on",
   "ready_on",
@@ -162,6 +163,14 @@
    "fieldtype": "Column Break"
   },
   {
+   "description": "The marketing site's anonymous PostHog id from the sign up, so the shop's lifecycle joins its first visit (spec 0027 AC-17).",
+   "fieldname": "posthog_distinct_id",
+   "fieldtype": "Data",
+   "label": "PostHog Distinct ID",
+   "length": 64,
+   "read_only": 1
+  },
+  {
    "description": "UTC.",
    "fieldname": "requested_on",
    "fieldtype": "Datetime",
@@ -297,7 +306,7 @@
  "grid_page_length": 50,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-11-25 10:00:00.000000",
+ "modified": "2026-11-28 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Rarebooks Control",
  "name": "Books Signup",
