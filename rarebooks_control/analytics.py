@@ -38,11 +38,14 @@ def queue_event(
 	local_date: date | None = None,
 ):
 	"""Send `event` after the caller's transaction commits. `site` is the Books Hosted Site row the caller
-	holds, `signup` the Books Signup row when there is no site yet. `moment` (naive UTC) or `local_date` makes
-	the event uuid, so the same moment never counts twice. Never raises (AC-13)."""
+	holds, or its name when the caller holds none (read here, inside the guard), and `signup` the Books Signup
+	row when there is no site yet. `moment` (naive UTC) or `local_date` makes the event uuid, so the same moment
+	never counts twice. Never raises (AC-13)."""
 	if not posthog.is_configured():
 		return
 	try:
+		if isinstance(site, str):
+			site = frappe.get_doc(SITE, site)
 		batch = build_batch(event, site, signup, props or {}, moment or utc_now(), local_date)
 		frappe.enqueue(
 			"rarebooks_control.analytics.send_batch",

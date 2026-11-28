@@ -242,7 +242,7 @@ def apply_clickpesa(row, checkout, payment):
 		row,
 		"ClickPesa",
 		checkout.plan,
-		"Yearly",
+		row.billing_period,
 		decimal_amount(payment.get("collectedAmount")),
 		currency,
 		is_renewal,

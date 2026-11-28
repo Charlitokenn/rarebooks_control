@@ -540,7 +540,7 @@ def mark_ready(site: str):
 	row.ready_on = utc_now()
 	_start_notice(row, "Ready")
 	row.save(ignore_permissions=True)
-	analytics.queue_event("site_ready", site=frappe.get_doc("Books Hosted Site", site), moment=row.ready_on)
+	analytics.queue_event("site_ready", site=site, moment=row.ready_on)
 
 
 def fail_signup_of_site(site: str, lines: list[str]):
@@ -573,8 +573,9 @@ def fail_signup(row, lines: list[str], kind: str):
 			],
 		)
 	row.save(ignore_permissions=True)
-	site = frappe.get_doc("Books Hosted Site", row.hosted_site) if row.hosted_site else None
-	analytics.queue_event("signup_failed", site=site, signup=row, props={"reason_kind": kind})
+	analytics.queue_event(
+		"signup_failed", site=row.hosted_site or None, signup=row, props={"reason_kind": kind}
+	)
 
 
 def _start_notice(row, status: str):

@@ -31,7 +31,7 @@ from frappe.utils import add_days, getdate
 from werkzeug.utils import redirect
 from werkzeug.wrappers import Response
 
-from rarebooks_control import export_storage, removal_mail, signing
+from rarebooks_control import analytics, export_storage, removal_mail, signing
 from rarebooks_control.billing import billing_state, page
 from rarebooks_control.providers import frappe_cloud
 from rarebooks_control.providers.frappe_cloud import FrappeCloudError, OutcomeUnknown
@@ -978,8 +978,6 @@ def mark_removed(case):
 		row.removed_on = now
 		row.save(ignore_permissions=True)
 		# Only the first time: a repeat sends nothing (spec 0027 AC-14).
-		from rarebooks_control import analytics
-
 		analytics.queue_event("site_removed", site=row, moment=now)
 	# Spec 0013 AC-5: the only place the domain cleanup starts, in the transaction that removes the row; a
 	# repeat changes nothing.
