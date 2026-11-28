@@ -189,4 +189,4 @@ def _date_text(value) -> str | None:
 
 
 def _logger():
-	return frappe.logger("rarebooks_control.analytics")
+	return posthog.analytics_logger()

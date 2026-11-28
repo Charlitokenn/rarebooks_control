@@ -6,15 +6,23 @@ silently. The project key comes from the control site's `site_config.json` (`pos
 by design, but it is still never logged, and neither is a request body. Tests patch `send`.
 """
 
+import logging
+import uuid
+
 import frappe
 import requests
 
+import rarebooks_control
 from rarebooks_control.signing import utc_now
 
 CAPTURE_URL = "https://eu.i.posthog.com/i/v1/analytics/events"
 TIMEOUT_SECONDS = 10
 # Per event results that mean the event was not stored as sent (AC-12).
 FAILED_RESULTS = ("drop", "warning", "retry")
+# Capture v1 refuses a request without these with 400 `missing_required_headers` (spec 0027 AC-12).
+SDK_INFO = f"rarebooks-control/{rarebooks_control.__version__}"
+# A send is never retried (AC-13), so every request is its first attempt.
+FIRST_ATTEMPT = "1"
 
 
 def is_configured() -> bool:
@@ -26,12 +34,13 @@ def send(events: list[dict]):
 	"""Post the batch; with no key, send nothing. A failure logs one line and is never raised or retried (AC-13)."""
 	if not events or not is_configured():
 		return
-	body = {"created_at": rfc3339(utc_now()), "batch": events}
+	now = rfc3339(utc_now())
+	body = {"created_at": now, "batch": events}
 	try:
 		response = requests.post(
 			CAPTURE_URL,
 			json=body,
-			headers={"Authorization": f"Bearer {frappe.conf.posthog_project_key.strip()}"},
+			headers=request_headers(frappe.conf.posthog_project_key.strip(), now),
 			timeout=TIMEOUT_SECONDS,
 			allow_redirects=False,
 		)
@@ -44,6 +53,26 @@ def send(events: list[dict]):
 	failed = _failed_results(response)
 	if failed:
 		_log_failure(events, f"refused events: {', '.join(failed)}")
+
+
+def request_headers(key: str, now: str) -> dict:
+	"""The key and the four headers capture v1 requires. The timestamp lets PostHog correct a wrong clock."""
+	return {
+		"Authorization": f"Bearer {key}",
+		"PostHog-Sdk-Info": SDK_INFO,
+		"PostHog-Attempt": FIRST_ATTEMPT,
+		"PostHog-Request-Id": str(uuid.uuid4()),
+		"PostHog-Request-Timestamp": now,
+	}
+
+
+def analytics_logger() -> logging.Logger:
+	"""The analytics log, at WARNING at least. Frappe sets its loggers to ERROR in production, which would drop
+	the one line a failed send writes (AC-13); `removal.removal_logger` does the same for its INFO lines."""
+	logger = frappe.logger("rarebooks_control.analytics")
+	if not logger.isEnabledFor(logging.WARNING):
+		logger.setLevel(logging.WARNING)
+	return logger
 
 
 def rfc3339(moment) -> str:
@@ -69,4 +98,4 @@ def _failed_results(response) -> list[str]:
 def _log_failure(events: list[dict], what: str):
 	# Event names only: never the key, never the body (AC-13).
 	names = ", ".join(sorted({event.get("event", "?") for event in events}))
-	frappe.logger("rarebooks_control.analytics").warning(f"PostHog send of {names} {what}")
+	analytics_logger().warning(f"PostHog send of {names} {what}")

@@ -1,6 +1,8 @@
 """PostHog lifecycle events from the control site (spec 0027 AC-12 to AC-17)."""
 
 import json
+import logging
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
@@ -9,6 +11,7 @@ import frappe
 import requests
 from frappe.tests import IntegrationTestCase
 
+import rarebooks_control
 from rarebooks_control import analytics, billing, onboarding, removal
 from rarebooks_control.providers import posthog
 from rarebooks_control.tests.control import make_plan, reset_billing
@@ -374,11 +377,31 @@ class TestProvider(IntegrationTestCase):
 			posthog.send(self.events())
 		[call] = post.call_args_list
 		self.assertEqual(call.args[0], "https://eu.i.posthog.com/i/v1/analytics/events")
-		self.assertEqual(call.kwargs["headers"], {"Authorization": f"Bearer {KEY}"})
+		headers = call.kwargs["headers"]
+		self.assertEqual(headers["Authorization"], f"Bearer {KEY}")
+		# Capture v1 refuses a request without these four (verified against eu.i.posthog.com).
+		self.assertEqual(headers["PostHog-Sdk-Info"], f"rarebooks-control/{rarebooks_control.__version__}")
+		self.assertEqual(headers["PostHog-Attempt"], "1")
+		self.assertEqual(str(uuid.UUID(headers["PostHog-Request-Id"])), headers["PostHog-Request-Id"])
+		self.assertEqual(headers["PostHog-Request-Timestamp"], call.kwargs["json"]["created_at"])
 		self.assertEqual(call.kwargs["timeout"], 10)
 		self.assertIs(call.kwargs["allow_redirects"], False)
 		self.assertEqual(call.kwargs["json"]["batch"], self.events())
 		self.assertIsInstance(call.kwargs["json"]["created_at"], str)
+
+	# covers: AC-12
+	def test_each_request_has_its_own_request_id(self):
+		response = MagicMock(status_code=200, json=lambda: {"results": {}})
+		with posthog_key(), patch("requests.post", return_value=response) as post:
+			posthog.send(self.events())
+			posthog.send(self.events())
+		first, second = (call.kwargs["headers"]["PostHog-Request-Id"] for call in post.call_args_list)
+		self.assertNotEqual(first, second)
+
+	# covers: AC-13
+	def test_the_failure_line_is_kept_when_frappe_logs_only_errors(self):
+		frappe.logger("rarebooks_control.analytics").setLevel(logging.ERROR)
+		self.assertTrue(posthog.analytics_logger().isEnabledFor(logging.WARNING))
 
 	# covers: AC-12, AC-19
 	def test_no_key_sends_nothing(self):
