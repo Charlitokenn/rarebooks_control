@@ -20,8 +20,9 @@ from rarebooks_control.state import site_date
 
 SITE = "Books Hosted Site"
 SIGNUP = "Books Signup"
-# The marketing site's anonymous id, as posthog-js writes it (AC-17).
-DISTINCT_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+# The marketing site's anonymous id, as posthog-js writes it (AC-17). Matched whole with `fullmatch`,
+# since a `$` would let a trailing newline through.
+DISTINCT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # A fixed namespace, so the same moment always gives the same event uuid and PostHog drops a rerun (AC-13).
 NAMESPACE = uuid.UUID("4f1c2b8e-2a7d-5e43-9b0a-27c0e5d6a1f3")
 # Room for a late PayPal renewal before a lapse counts (AC-15).
@@ -124,7 +125,7 @@ def phase(site, today: date | None = None) -> str:
 
 def valid_distinct_id(value) -> str | None:
 	"""The marketing anonymous id when it has the expected form, else None (AC-17)."""
-	return value if isinstance(value, str) and DISTINCT_ID.match(value) else None
+	return value if isinstance(value, str) and DISTINCT_ID.fullmatch(value) else None
 
 
 def amount_text(amount, currency: str | None) -> str | None:

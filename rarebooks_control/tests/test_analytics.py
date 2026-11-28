@@ -461,6 +461,111 @@ class TestDaily(AnalyticsTestCase):
 		self.assertEqual(len(set(uuids)), len(ended))
 
 
+class TestVerifyGaps(AnalyticsTestCase):
+	"""Value sourcing rows of verify.md that were still open (spec 0027 AC-13 to AC-15)."""
+
+	# covers: AC-13 (uuid: a replayed webhook gives the same uuid)
+	def test_a_replayed_clickpesa_payment_gives_the_same_uuid(self):
+		plan = make_plan()
+		row = make_site("asha.rarebooks.cc", time_zone="Africa/Dar_es_Salaam")
+		checkout = self.checkout(row, plan)
+		payment = {
+			"collectedAmount": "120000",
+			"collectedCurrency": "TZS",
+			"createdAt": "2026-11-28T09:00:00Z",
+		}
+		billing.apply_clickpesa(row, checkout, payment)
+		billing.apply_clickpesa(row, checkout, payment)
+
+		uuids = {batch[0]["uuid"] for batch in self.batches("payment_confirmed")}
+		self.assertEqual(len(uuids), 1)
+		[(_method, kwargs), *_] = [job for job in self.jobs if job[0] == SEND]
+		self.assertEqual(kwargs["job_id"], f"posthog:{uuids.pop()}")
+
+	# covers: AC-13 (uuid: a replayed webhook gives the same uuid)
+	def test_a_replayed_paypal_payment_gives_the_same_uuid(self):
+		plan = make_plan(
+			provider="PayPal",
+			currency="USD",
+			amount=10,
+			billing_period="Monthly",
+			label="Monthly",
+			paypal_plan_id="P-TEST",
+		)
+		row = make_site("asha.rarebooks.cc", time_zone="UTC")
+		checkout = self.checkout(row, plan, order_reference=None)
+		subscription = {"id": "I-1", "status": "ACTIVE", "billing_info": {}}
+		payment = {"time": datetime(2026, 11, 28, 9), "amount": Decimal("10.00"), "currency": "USD"}
+		billing.apply_paypal(row, subscription, plan, payment, checkout)
+		billing.apply_paypal(row, subscription, plan, payment, checkout)
+
+		uuids = {batch[0]["uuid"] for batch in self.batches("payment_confirmed")}
+		self.assertEqual(len(uuids), 1)
+
+	# covers: AC-14 (amount, currency)
+	def test_amount_edges(self):
+		self.assertEqual(analytics.amount_text(Decimal("120000.5"), "TZS"), "120001")
+		self.assertEqual(analytics.amount_text(Decimal("0"), "TZS"), "0")
+		self.assertEqual(analytics.amount_text(Decimal("10.004"), "USD"), "10.00")
+		self.assertEqual(analytics.amount_text("9.995", "USD"), "10.00")
+		self.assertIsNone(analytics.amount_text(None, "USD"))
+
+	# covers: AC-17 (funnel: an id of another form is never sent)
+	def test_only_a_marketing_id_of_the_expected_form_is_kept(self):
+		self.assertEqual(analytics.valid_distinct_id(MARKETING_ID), MARKETING_ID)
+		for value in (None, "", 42, "has space", "a" * 65, "<script>", MARKETING_ID + "\n"):
+			with self.subTest(value=value):
+				self.assertIsNone(analytics.valid_distinct_id(value))
+
+	# covers: AC-15 (daily "yesterday", "3 days ago": the day either side sends nothing)
+	def test_the_daily_job_sends_only_on_the_exact_day(self):
+		now = datetime(2026, 11, 28, 12)
+		make_site("today.rarebooks.cc", time_zone="UTC", trial_ends_on=date(2026, 11, 28))
+		make_site("two-days.rarebooks.cc", time_zone="UTC", trial_ends_on=date(2026, 11, 26))
+		make_site(
+			"two-paid.rarebooks.cc",
+			time_zone="UTC",
+			trial_ends_on=date(2026, 1, 1),
+			paid_until=date(2026, 11, 26),
+		)
+		make_site(
+			"four-paid.rarebooks.cc",
+			time_zone="UTC",
+			trial_ends_on=date(2026, 1, 1),
+			paid_until=date(2026, 11, 24),
+		)
+		with patch("rarebooks_control.analytics.utc_now", return_value=now):
+			analytics.daily()
+		self.assertEqual(self.batches("trial_ended_unpaid"), [])
+		self.assertEqual(self.batches("subscription_lapsed"), [])
+
+	# covers: AC-15, AC-19 (control send key)
+	def test_the_daily_job_with_no_key_queues_nothing(self):
+		make_site("la.rarebooks.cc", time_zone="UTC", trial_ends_on=date(2026, 11, 27))
+		with posthog_key("  "), patch("rarebooks_control.analytics.utc_now", return_value=NOW):
+			analytics.daily()
+		self.assertEqual(self.batches(), [])
+
+	# covers: AC-15
+	def test_one_broken_site_skips_only_that_site(self):
+		make_site("broken.rarebooks.cc", time_zone="UTC", trial_ends_on=date(2026, 11, 27))
+		make_site("fine.rarebooks.cc", time_zone="UTC", trial_ends_on=date(2026, 11, 27))
+		real = analytics._daily_events
+
+		def events(site, now):
+			if site.name == "broken.rarebooks.cc":
+				raise RuntimeError("broken")
+			return real(site, now)
+
+		with (
+			patch("rarebooks_control.analytics._daily_events", side_effect=events),
+			patch("rarebooks_control.analytics.utc_now", return_value=NOW),
+		):
+			analytics.daily()
+		[batch] = self.batches("trial_ended_unpaid")
+		self.assertEqual(batch[0]["properties"]["site_key"], "fine.rarebooks.cc")
+
+
 class TestProvider(IntegrationTestCase):
 	def events(self):
 		return [{"event": "site_ready", "uuid": "u1", "distinct_id": "d", "timestamp": "t", "properties": {}}]
