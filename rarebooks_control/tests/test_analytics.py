@@ -335,6 +335,101 @@ class TestCallSites(AnalyticsTestCase):
 		self.assertEqual(batch[1]["properties"]["$group_set"]["phase"], "removed")
 
 
+class TestMoreCallSites(AnalyticsTestCase):
+	"""The AC-14 cases and value sourcing rows the first pass left to /check verify."""
+
+	# covers: AC-14 (signup_failed reason_kind from each caller)
+	def test_a_slow_signup_fails_as_timeout(self):
+		signup = self.signup(claimed_on=datetime(2026, 11, 28, 9))
+		with (
+			patch("rarebooks_control.onboarding.utc_now", return_value=NOW),
+			patch("rarebooks_control.removal.open_discard"),
+			patch("rarebooks_control.removal_mail.ops_alert"),
+		):
+			onboarding.fail_if_slow(signup.name)
+		batch = self.only("signup_failed")
+		self.assertEqual(batch[0]["properties"], {"reason_kind": "timeout"})
+		# No site yet: no group, and the sign up's own id.
+		self.assertEqual(len(batch), 1)
+		self.assertEqual(batch[0]["distinct_id"], f"signup:{signup.name}")
+
+	# covers: AC-14 (signup_failed reason_kind from each caller)
+	def test_a_failed_domain_fails_its_signup_as_domain(self):
+		row = make_site("asha.rarebooks.cc", time_zone="UTC")
+		self.signup(hosted_site=row.name)
+		with (
+			patch("rarebooks_control.removal.open_discard"),
+			patch("rarebooks_control.removal_mail.ops_alert"),
+		):
+			onboarding.fail_signup_of_site(row.name, ["The DNS record for Asha Hardware failed"])
+		batch = self.only("signup_failed")
+		self.assertEqual(batch[0]["properties"]["reason_kind"], "domain")
+		self.assertNotIn("DNS record", json.dumps(batch))
+
+	# covers: AC-14 (checkout_started, PayPal path)
+	def test_a_paypal_checkout_starts_with_its_monthly_plan(self):
+		plan = make_plan(
+			provider="PayPal",
+			currency="USD",
+			amount=10,
+			billing_period="Monthly",
+			label="Monthly",
+			paypal_plan_id="P-TEST",
+		)
+		row = make_site("asha.rarebooks.cc", time_zone="UTC", trial_ends_on=date(2026, 12, 12))
+		with patch(
+			"rarebooks_control.providers.paypal.create_subscription",
+			return_value=("I-NEW", "https://paypal.example/approve"),
+		):
+			billing.new_checkout(row, plan, "https://asha.rarebooks.cc/books", "hash")
+		[batch] = self.batches("checkout_started")
+		self.assertEqual(
+			{key: batch[0]["properties"][key] for key in ("provider", "plan", "billing_period")},
+			{"provider": "PayPal", "plan": plan.name, "billing_period": "Monthly"},
+		)
+
+	# covers: AC-14 (is_renewal on PayPal)
+	def test_a_second_paypal_payment_is_a_renewal(self):
+		plan = make_plan(
+			provider="PayPal",
+			currency="USD",
+			amount=10,
+			billing_period="Monthly",
+			label="Monthly",
+			paypal_plan_id="P-TEST",
+		)
+		row = make_site("asha.rarebooks.cc", time_zone="UTC")
+		checkout = self.checkout(row, plan, order_reference=None)
+		subscription = {"id": "I-1", "status": "ACTIVE", "billing_info": {}}
+		for moment in (datetime(2026, 11, 28, 9), datetime(2026, 12, 28, 9)):
+			payment = {"time": moment, "amount": Decimal("10.00"), "currency": "USD"}
+			billing.apply_paypal(row, subscription, plan, payment, checkout)
+		first, second = self.batches("payment_confirmed")
+		self.assertIs(first[0]["properties"]["is_renewal"], False)
+		self.assertIs(second[0]["properties"]["is_renewal"], True)
+		self.assertEqual(second[0]["properties"]["currency"], "USD")
+		self.assertNotEqual(first[0]["uuid"], second[0]["uuid"])
+
+	# covers: AC-14 (auto_renew_ended only on the 1 to 0 change)
+	def test_auto_renew_ends_once(self):
+		plan = make_plan(
+			provider="PayPal",
+			currency="USD",
+			amount=10,
+			billing_period="Monthly",
+			label="Monthly",
+			paypal_plan_id="P-TEST",
+		)
+		row = make_site("asha.rarebooks.cc", time_zone="UTC")
+		checkout = self.checkout(row, plan, order_reference=None)
+		for status in ("ACTIVE", "SUSPENDED", "CANCELLED"):
+			billing.apply_paypal(
+				row, {"id": "I-1", "status": status, "billing_info": {}}, plan, None, checkout
+			)
+		[ended] = self.batches("auto_renew_ended")
+		self.assertEqual(ended[0]["properties"]["paypal_status"], "suspended")
+
+
 class TestDaily(AnalyticsTestCase):
 	def site(self, label, **values):
 		return make_site(f"{label}.rarebooks.cc", **values)
