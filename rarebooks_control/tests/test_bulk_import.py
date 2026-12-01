@@ -1,7 +1,9 @@
 """Bulk import into one hosted site from the control site (spec 0025), against a stub of the site's calls."""
 
 import json
+import re
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import frappe
@@ -608,7 +610,7 @@ class IntegrationTestBulkImportRefusals(BulkImportTestCase):
 		self.assertEqual(bulk_import.check(doc.name)["status"], "Checked")
 		self.assertFalse(self.reload(doc).last_error)
 
-	def test_a_type_the_site_no_longer_offers_refuses_the_send_and_spends_the_attempt(self):
+	def test_a_type_the_site_no_longer_offers_refuses_the_send_and_keeps_the_attempt(self):
 		# covers: spec 0030 AC-8
 		doc = self.new_import(rows("Pen"))
 		bulk_import.check(doc.name)
@@ -632,6 +634,43 @@ class IntegrationTestBulkImportRefusals(BulkImportTestCase):
 			[body["import_ref"] for body in self.stub.bodies("start_import")],
 			[f"{doc.name}-1", f"{doc.name}-1"],
 		)
+
+	def test_another_409_is_not_a_refusal(self):
+		# covers: spec 0030 AC-8
+		doc = self.new_import(rows("Pen"))
+		self.stub.answers["preview_import"] = (409, {"status": "something_else"})
+		with self.assertRaises(frappe.ValidationError):
+			bulk_import.check(doc.name)
+		doc = self.reload(doc)
+		self.assertEqual(doc.status, "Draft")
+		self.assertNotIn("no longer imports", doc.last_error)
+
+		del self.stub.answers["preview_import"]
+		bulk_import.check(doc.name)
+		self.stub.answers["start_import"] = (409, {"status": "something_else"})
+		bulk_import.send(doc.name)
+		doc = self.reload(doc)
+		self.assertNotEqual(doc.status, "Refused")
+		self.assertNotIn("no longer imports", doc.last_error)
+
+	def test_a_type_gone_from_the_site_keeps_the_plain_messages(self):
+		# covers: spec 0030 AC-8
+		doc = self.new_import(rows("Pen"))
+		bulk_import.check(doc.name)
+		only_expenses = lambda _self, body: (200, {"types": [TYPES[1]]})  # noqa: E731
+		with patch.object(BulkSite, "import_columns", only_expenses):
+			with self.assertRaisesRegex(
+				frappe.ValidationError, f"Site {doc.hosted_site} no longer imports {ITEM}."
+			):
+				bulk_import.reload_columns(doc.name)
+			# The import is not Refused by a column reload: only a 409 at Check or send refuses it.
+			self.assertEqual(self.reload(doc).status, "Checked")
+
+			frappe.cache.delete_keys("books_bulk_import_columns:")
+			with self.assertRaisesRegex(
+				frappe.ValidationError, f"Site {doc.hosted_site} doesn't import {ITEM}."
+			):
+				self.new_import(rows("Ink"))
 
 	def test_an_unreachable_site_leaves_the_status(self):
 		# covers: AC-11
@@ -847,3 +886,41 @@ class IntegrationTestBulkImportPermissions(BulkImportTestCase):
 					bulk_import.load_columns(self.site.name)
 		frappe.set_user(BILLING_MANAGER)
 		self.assertFalse(frappe.has_permission(DOCTYPE, "delete", doc=doc.name))
+
+
+class IntegrationTestBulkImportTypesComeFromTheSite(BulkImportTestCase):
+	"""The grid offers whatever type the site lists, so Price List needs no control site code (spec 0030 AC-7)."""
+
+	def test_a_type_the_site_lists_is_checked_and_sent_like_any_other(self):
+		# covers: spec 0030 AC-7
+		price_list = {
+			"doctype": "Books Price List",
+			"schema_name": "PriceList",
+			"label": "Price List",
+			"submittable": False,
+			"name_key": "name",
+			"columns": [
+				COLUMNS[0],
+				{**COLUMNS[1], "key": "price_list_item.rate", "label": "Rate (Item Prices)"},
+			],
+		}
+		grid = [{"id": "p1", "cells": {"name": "Retail", "price_list_item.rate": "5"}}]
+		with patch.object(BulkSite, "import_columns", lambda _self, body: (200, {"types": [price_list]})):
+			doc = self.new_import(grid, import_type="Books Price List")
+			self.assertEqual(bulk_import.check(doc.name)["status"], "Checked")
+			bulk_import.send(doc.name)
+		self.assertEqual(self.reload(doc).status, "Importing")
+		[body] = self.stub.bodies("start_import")
+		self.assertEqual((body["import_type"], body["rows"]), ("Books Price List", grid))
+
+	def test_no_control_site_code_names_price_list(self):
+		# covers: spec 0030 AC-7
+		root = Path(frappe.get_app_path("rarebooks_control"))
+		named = [
+			str(path.relative_to(root))
+			for path in root.rglob("*")
+			if path.suffix in (".py", ".js", ".json", ".html")
+			and "tests" not in path.relative_to(root).parts
+			and re.search(r"Price List|PriceList", path.read_text(encoding="utf-8"))
+		]
+		self.assertEqual(named, [])
