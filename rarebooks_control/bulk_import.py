@@ -194,8 +194,8 @@ def check(name: str) -> dict:
 			name, lambda row: _checkable(row) and _error(row, _("The site couldn't be reached. Try again."))
 		)
 		frappe.throw(_("The site couldn't be reached. Try again."))
-	if answer.status == CONFLICT and answer.body.get("status") == "site_locked":
-		reason = _("Site {0} is locked, so it imports nothing until it is paid.").format(doc.hosted_site)
+	reason = _site_refusal(doc, answer)
+	if reason:
 		doc = _write(name, lambda row: _checkable(row) and _refuse(row, reason))
 		return {"status": doc.status, "warnings": []}
 	if answer.status != 200:
@@ -290,11 +290,12 @@ def send(name: str) -> dict:
 		_write(name, lambda row: _error(row, _("The site didn't answer. Send again to look it up.")))
 		return _sent_answer(name)
 
-	status = answer.body.get("status")
+	status, reason = answer.body.get("status"), _site_refusal(doc, answer)
 	if answer.status == 200 and answer.body.get("data_import") == site_import_name(name, attempt):
 		_write(name, lambda row: _confirm(row, attempt))
-	elif answer.status == CONFLICT and status == "site_locked":
-		reason = _("Site {0} is locked, so it imports nothing until it is paid.").format(doc.hosted_site)
+	elif reason:
+		# The attempt claimed above stays on the row, as for a lock: the next send looks it up first (AC-8, AC-11 and
+		# spec 0030 AC-8).
 		_write(name, lambda row: _refuse(row, reason))
 	elif answer.status == CONFLICT and status == "ref_conflict":
 		_write(name, lambda row: _error(row, _("The site holds a different version of this attempt.")))
@@ -657,6 +658,21 @@ def _write(name: str, apply, commit: bool = True):
 	if commit:
 		frappe.db.commit()
 	return row
+
+
+def _site_refusal(doc, answer) -> str | None:
+	"""Why the site refused this import for a reason of its own, not a bug: it is locked (AC-11), or it no
+	longer offers the type, since the setting that gates it is off (spec 0030 AC-8). None for any other answer.
+	The 409 body carries only the status, so the reason is written here."""
+	if answer.status != CONFLICT:
+		return None
+	status = answer.body.get("status")
+	if status == "site_locked":
+		return _("Site {0} is locked, so it imports nothing until it is paid.").format(doc.hosted_site)
+	if status == "type_not_offered":
+		# The same string `reload_columns` throws, so one translation serves both.
+		return _("Site {0} no longer imports {1}.").format(doc.hosted_site, doc.import_type)
+	return None
 
 
 def _refuse(row, reason: str):

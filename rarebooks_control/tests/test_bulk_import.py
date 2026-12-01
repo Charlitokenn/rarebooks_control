@@ -594,6 +594,45 @@ class IntegrationTestBulkImportRefusals(BulkImportTestCase):
 		bulk_import.send(doc.name)
 		self.assertEqual(self.reload(doc).status, "Importing")
 
+	def test_a_type_the_site_no_longer_offers_refuses_the_check_without_an_alert(self):
+		# covers: spec 0030 AC-8
+		doc = self.new_import(rows("Pen"))
+		self.stub.answers["preview_import"] = (409, {"status": "type_not_offered"})
+		self.assertEqual(bulk_import.check(doc.name)["status"], "Refused")
+		doc = self.reload(doc)
+		self.assertEqual(doc.last_error, f"Site {doc.hosted_site} no longer imports {doc.import_type}.")
+		self.assertEqual(json.loads(doc.rows)[0]["id"], "id-Pen")
+		self.assertFalse(self.send_ops.called)
+		# Once the setting is on again, Check takes it back to Checked.
+		del self.stub.answers["preview_import"]
+		self.assertEqual(bulk_import.check(doc.name)["status"], "Checked")
+		self.assertFalse(self.reload(doc).last_error)
+
+	def test_a_type_the_site_no_longer_offers_refuses_the_send_and_spends_the_attempt(self):
+		# covers: spec 0030 AC-8
+		doc = self.new_import(rows("Pen"))
+		bulk_import.check(doc.name)
+		self.stub.answers["start_import"] = (409, {"status": "type_not_offered"})
+		self.assertEqual(bulk_import.send(doc.name)["status"], "Refused")
+		doc = self.reload(doc)
+		self.assertEqual(
+			(doc.attempt, doc.last_error, doc.sending_since),
+			(1, f"Site {doc.hosted_site} no longer imports {doc.import_type}.", None),
+		)
+		self.assertEqual(json.loads(doc.rows)[0]["id"], "id-Pen")
+		self.assertFalse(self.send_ops.called)
+
+		del self.stub.answers["start_import"]
+		self.assertEqual(bulk_import.check(doc.name)["status"], "Checked")
+		bulk_import.send(doc.name)
+		doc = self.reload(doc)
+		# As after a lock: the next send looks the claimed attempt up, finds nothing, and sends it again.
+		self.assertEqual((doc.status, doc.attempt, doc.site_import), ("Importing", 1, f"CTRL-{doc.name}-1"))
+		self.assertEqual(
+			[body["import_ref"] for body in self.stub.bodies("start_import")],
+			[f"{doc.name}-1", f"{doc.name}-1"],
+		)
+
 	def test_an_unreachable_site_leaves_the_status(self):
 		# covers: AC-11
 		doc = self.new_import(rows("Pen"))
