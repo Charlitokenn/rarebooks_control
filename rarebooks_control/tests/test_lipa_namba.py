@@ -14,6 +14,7 @@ from rarebooks_control.state import clickpesa_paid_until
 from rarebooks_control.tests.control import answer, call, issued, make_plan, reset_billing
 from rarebooks_control.tests.data_model import (
 	BILLING_MANAGER,
+	REMOVAL_MANAGER,
 	SYSTEM_MANAGER,
 	make_outgoing_email_account,
 	make_role_users,
@@ -176,13 +177,34 @@ class IntegrationTestDeskRecord(LipaNambaTestCase):
 			frappe.ValidationError, "Confirm and Reject", record.save, ignore_permissions=True
 		)
 
-	def test_a_system_manager_reads_but_cannot_create(self):
-		# covers: AC-13 (the user's choice: System Manager reads billing records only)
-		frappe.set_user(SYSTEM_MANAGER)
-		self.assertTrue(frappe.has_permission(LIPA_NAMBA, "read"))
-		self.assertFalse(frappe.has_permission(LIPA_NAMBA, "create"))
-		self.assertFalse(frappe.has_permission(LIPA_NAMBA, "write"))
-		self.assertFalse(frappe.has_permission(LIPA_NAMBA, "delete"))
+	def test_a_system_or_removal_manager_reads_but_cannot_create(self):
+		# covers: AC-13 (System Manager and Removal Manager read billing records only, amendment 2026-12-08)
+		make_role_users()
+		record = frappe.get_doc(
+			{"doctype": LIPA_NAMBA, "site": self.row.name, "transaction_id": "QZZ98YY77X"}
+		).insert(ignore_permissions=True)
+		for user in (SYSTEM_MANAGER, REMOVAL_MANAGER):
+			with self.subTest(user=user):
+				frappe.set_user(user)
+				self.assertTrue(frappe.has_permission(LIPA_NAMBA, "read", record))
+				self.assertEqual(frappe.get_list(LIPA_NAMBA, pluck="name"), [record.name])
+				self.assertFalse(frappe.has_permission(LIPA_NAMBA, "create"))
+				self.assertFalse(frappe.has_permission(LIPA_NAMBA, "write", record))
+				self.assertFalse(frappe.has_permission(LIPA_NAMBA, "delete", record))
+
+	def test_a_user_with_no_billing_role_cannot_read_one(self):
+		# covers: AC-13 (any other user, a Books User for example, can't read it)
+		frappe.get_doc({"doctype": LIPA_NAMBA, "site": self.row.name, "transaction_id": "QZZ98YY77X"}).insert(
+			ignore_permissions=True
+		)
+		user = "no-billing-role@example.com"
+		if not frappe.db.exists("User", user):
+			frappe.get_doc(
+				{"doctype": "User", "email": user, "first_name": "Clerk", "send_welcome_email": 0}
+			).insert(ignore_permissions=True)
+		frappe.set_user(user)
+		self.assertFalse(frappe.has_permission(LIPA_NAMBA, "read"))
+		self.assertRaises(frappe.PermissionError, frappe.get_list, LIPA_NAMBA)
 
 	def test_no_role_deletes_one(self):
 		frappe.set_user(BILLING_MANAGER)
@@ -293,10 +315,16 @@ class IntegrationTestConfirm(ConfirmTestCase):
 
 	def test_only_a_billing_manager_confirms_or_rejects(self):
 		# covers: AC-13
-		frappe.set_user(SYSTEM_MANAGER)
-		self.assertRaises(frappe.PermissionError, self.confirm)
-		self.assertRaises(frappe.PermissionError, billing.reject_lipa_namba, self.name, "No such payment")
-		self.assertRaises(frappe.PermissionError, billing.preview_lipa_namba, self.name, statement(utc_now()))
+		for user in (SYSTEM_MANAGER, REMOVAL_MANAGER):
+			with self.subTest(user=user):
+				frappe.set_user(user)
+				self.assertRaises(frappe.PermissionError, self.confirm)
+				self.assertRaises(
+					frappe.PermissionError, billing.reject_lipa_namba, self.name, "No such payment"
+				)
+				self.assertRaises(
+					frappe.PermissionError, billing.preview_lipa_namba, self.name, statement(utc_now())
+				)
 
 	def test_a_desk_record_confirms_through_the_same_checks(self):
 		# covers: AC-13
