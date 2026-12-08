@@ -53,7 +53,7 @@ class BooksHostedSite(Document):
 		pending_secret: DF.Password | None
 		pool_built_on: DF.Datetime | None
 		pool_status: DF.Literal["", "Building", "Ready", "Claimed"]
-		provider: DF.Literal["", "ClickPesa", "PayPal"]
+		provider: DF.Literal["", "ClickPesa", "PayPal", "Lipa Namba"]
 		provider_reference: DF.Data | None
 		push_attempts: DF.Int
 		push_status: DF.Literal["Synced", "Pending", "Failing"]

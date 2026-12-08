@@ -21,7 +21,7 @@ class BooksPaymentEvent(Document):
 		event_type: DF.Data
 		outcome: DF.Literal["", "Applied", "Ignored", "Mismatch", "Refund", "Unknown"]
 		paid_until_after: DF.Date | None
-		provider: DF.Literal["ClickPesa", "PayPal"]
+		provider: DF.Literal["ClickPesa", "PayPal", "Lipa Namba"]
 		raw_payload: DF.LongText | None
 		received_on: DF.Datetime
 		site: DF.Link | None

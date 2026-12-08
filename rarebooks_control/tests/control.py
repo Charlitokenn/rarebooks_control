@@ -66,6 +66,7 @@ def reset_billing():
 		"Books Bulk Import",
 		"Books Removal Warning",
 		"Books Removal Case",
+		"Books Lipa Namba Payment",
 		"Books Payment Event",
 		"Books Checkout",
 		"Books Hosted Site",
