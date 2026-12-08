@@ -6,6 +6,7 @@ disagree, and nothing changes from a webhook body alone.
 """
 
 import json
+import re
 from datetime import UTC, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -25,7 +26,9 @@ from rarebooks_control.state import (
 	parse_utc,
 	paypal_paid_until,
 	paypal_start_time,
+	site_date,
 	site_state,
+	site_zone,
 )
 
 SITE = "Books Hosted Site"
@@ -219,43 +222,49 @@ def apply_clickpesa(row, checkout, payment):
 	checkout.status = "Paid"
 	checkout.paid_on = checkout.paid_on or payment_time(payment).replace(tzinfo=None)
 	checkout.save(ignore_permissions=True)
+	apply_yearly(
+		row,
+		"ClickPesa",
+		checkout.order_reference,
+		checkout.paid_on,
+		checkout.plan,
+		decimal_amount(payment.get("collectedAmount")),
+		payment.get("collectedCurrency"),
+	)
 
+
+def apply_yearly(
+	row, provider: str, reference: str, paid_on, plan_name: str, amount: Decimal | None, currency
+):
+	"""One paid year from the AC-8 start, for ClickPesa and Lipa Namba alike (spec 0034): the site, the
+	analytics event and one receipt. Never moves `paid_until` earlier (AC-10). `paid_on` is naive UTC.
+
+	The site's `before_save` queues the push when a pushed field changed.
+	"""
 	paid_until_before = row.paid_until
 	# Read before the update overwrites it (spec 0027 AC-14).
 	is_renewal = bool(row.last_payment_on)
-	paid_until = clickpesa_paid_until(row.paid_until, checkout.paid_on, row.trial_ends_on, row.time_zone)
+	paid_until = clickpesa_paid_until(row.paid_until, paid_on, row.trial_ends_on, row.time_zone)
 	if row.paid_until and getdate(row.paid_until) > paid_until:
 		paid_until = getdate(row.paid_until)
 	row.update(
 		{
 			"paid_until": paid_until,
-			"provider": "ClickPesa",
+			"provider": provider,
 			"billing_period": "Yearly",
 			"auto_renews": 0,
-			"provider_reference": checkout.order_reference,
-			"last_payment_on": checkout.paid_on,
+			"provider_reference": reference,
+			"last_payment_on": paid_on,
 		}
 	)
 	row.save(ignore_permissions=True)
-	currency = payment.get("collectedCurrency")
 	queue_payment_confirmed(
-		row,
-		"ClickPesa",
-		checkout.plan,
-		row.billing_period,
-		decimal_amount(payment.get("collectedAmount")),
-		currency,
-		is_renewal,
-		checkout.paid_on,
+		row, provider, plan_name, row.billing_period, amount, currency, is_renewal, paid_on
 	)
 	# One receipt for a payment that moved `paid_until` (AC-19).
 	if not paid_until_before or getdate(paid_until_before) != getdate(paid_until):
-		send_receipt(
-			row,
-			checkout.plan,
-			decimal_amount(payment.get("collectedAmount")),
-			payment.get("collectedCurrency"),
-		)
+		send_receipt(row, plan_name, amount, currency)
+	return paid_until
 
 
 def paid_items(items: list[dict]) -> list[dict]:
@@ -780,3 +789,183 @@ def _active_site(site: str, for_update: bool = False):
 	if row.status == "Removed":
 		frappe.throw(_("Site {0} is removed.").format(site))
 	return row
+
+
+# Spec 0034: Lipa Namba payments, which have no provider API. "Ask the provider" is the Billing Manager reading
+# the M-Pesa statement before Confirm; the code still locks the site row first and checks all it can (AC-16).
+LIPA_NAMBA = "Books Lipa Namba Payment"
+LIPA_PROVIDER = "Lipa Namba"
+# The zone a statement time is read in when the site sent none.
+STATEMENT_ZONE = "Africa/Dar_es_Salaam"
+# A payment may be confirmed up to this long before it was reported (AC-10).
+STATEMENT_WINDOW = timedelta(days=30)
+AHEAD_WARNING = timedelta(days=30)
+# Whole TZS: up to 12 digits, with an optional fraction of zeros only.
+WHOLE_AMOUNT = re.compile(r"^\d{1,12}(\.0+)?$")
+
+
+@frappe.whitelist(methods=["POST"])
+def confirm_lipa_namba(name: str, amount_received: str, paid_on: str) -> dict:
+	"""Apply a checked Lipa Namba payment as one paid year, the same way as ClickPesa (spec 0034 AC-10, AC-11).
+
+	Lock order is the site row, then the record (AC-15), so a second confirm waits and then sees `Confirmed`.
+	"""
+	frappe.only_for(BILLING_MANAGER)
+	amount = whole_tzs(amount_received)
+	row, record = _lock_lipa_namba(name)
+	if record.status not in ("Reported", "Rejected"):
+		frappe.throw(_("This Lipa Namba payment is already {0}.").format(_(record.status)))
+	if is_removed(row):
+		frappe.throw(_("Site {0} is removed or being removed, so it can't be paid for.").format(row.name))
+	_refuse_live_paypal(row)
+	paid_on_utc = statement_time(paid_on, row.time_zone)
+	if paid_on_utc > utc_now():
+		frappe.throw(_("The payment time is in the future."))
+	if paid_on_utc < get_datetime(record.reported_on) - STATEMENT_WINDOW:
+		frappe.throw(_("The payment time is more than 30 days before the payment was reported."))
+	expected = Decimal(str(record.amount_expected)).quantize(Decimal(1))
+	if amount != expected:
+		frappe.throw(
+			_("The amount received, {0} {1}, is not the expected {2} {1}. Nothing was confirmed.").format(
+				whole_amount(amount), record.currency, whole_amount(expected)
+			)
+		)
+
+	confirmed_on = utc_now()
+	payload = {**record.as_dict(convert_dates_to_str=True), "confirmed_by": frappe.session.user}
+	event = frappe.get_doc(
+		{
+			"doctype": EVENT,
+			"event_id": f"lipa:{record.name}",
+			"provider": LIPA_PROVIDER,
+			"event_type": "lipa_namba_confirmed",
+			"received_on": confirmed_on,
+			"raw_payload": json.dumps(payload, default=str),
+			"site": row.name,
+			"amount": amount,
+			"currency": record.currency,
+		}
+	).insert(ignore_permissions=True)
+	apply_yearly(row, LIPA_PROVIDER, record.transaction_id, paid_on_utc, record.plan, amount, record.currency)
+	finish(event, "Applied", row)
+	record.update(
+		{
+			"status": "Confirmed",
+			"amount_received": amount,
+			"paid_on": paid_on_utc,
+			"confirmed_by": frappe.session.user,
+			"confirmed_on": confirmed_on,
+			"payment_event": event.name,
+		}
+	)
+	record.flags.lipa_namba_write = True
+	record.save(ignore_permissions=True)
+	return {"status": record.status, "paid_until": str(getdate(row.paid_until))}
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def preview_lipa_namba(name: str, paid_on: str) -> dict:
+	"""The `paid_until` a confirm would set, and whether the site is already paid well ahead (spec 0034 AC-10).
+	Reads only."""
+	frappe.only_for(BILLING_MANAGER)
+	site = frappe.db.get_value(LIPA_NAMBA, name, "site")
+	if not site:
+		frappe.throw(_("No Lipa Namba payment {0}.").format(name), frappe.DoesNotExistError)
+	row = frappe.get_doc(SITE, site)
+	paid_until = clickpesa_paid_until(
+		row.paid_until, statement_time(paid_on, row.time_zone), row.trial_ends_on, row.time_zone
+	)
+	if row.paid_until and getdate(row.paid_until) > paid_until:
+		paid_until = getdate(row.paid_until)
+	today = site_date(utc_now(), row.time_zone)
+	ahead = bool(row.paid_until) and getdate(row.paid_until) > today + AHEAD_WARNING
+	return {"paid_until": str(paid_until), "already_ahead": ahead}
+
+
+@frappe.whitelist(methods=["POST"])
+def reject_lipa_namba(name: str, reason: str) -> dict:
+	"""Mark a reported payment `Rejected` and tell the owner why. Billing is untouched (spec 0034 AC-12)."""
+	frappe.only_for(BILLING_MANAGER)
+	reason = (reason or "").strip()
+	if not reason:
+		frappe.throw(_("Give a reason for the rejection."))
+	row, record = _lock_lipa_namba(name)
+	if record.status != "Reported":
+		frappe.throw(_("Only a reported Lipa Namba payment can be rejected."))
+	record.status, record.reject_reason = "Rejected", reason
+	record.flags.lipa_namba_write = True
+	record.save(ignore_permissions=True)
+	_send_rejection(row, record)
+	return {"status": record.status}
+
+
+def _lock_lipa_namba(name: str):
+	"""The site row, then the record, both locked until commit (spec 0034 AC-15)."""
+	site = frappe.db.get_value(LIPA_NAMBA, name, "site")
+	if not site:
+		frappe.throw(_("No Lipa Namba payment {0}.").format(name), frappe.DoesNotExistError)
+	row = frappe.get_doc(SITE, site, for_update=True)
+	return row, frappe.get_doc(LIPA_NAMBA, name, for_update=True)
+
+
+def _refuse_live_paypal(row):
+	from rarebooks_control.api import _has_live_subscription
+
+	try:
+		live = _has_live_subscription(row)
+	except paypal.PayPalError:
+		frappe.throw(_("Couldn't ask PayPal about this site's subscription. Try again."))
+	if live:
+		frappe.throw(
+			_("Site {0} has a live PayPal subscription. Cancel it before confirming.").format(row.name)
+		)
+
+
+def whole_tzs(value) -> Decimal:
+	"""A typed amount as whole TZS: commas and spaces are ignored; text, a fraction, zero or less are refused
+	(spec 0034 AC-11)."""
+	text = str(value or "").replace(",", "").replace(" ", "")
+	# Plain digits only, so an exponent or a huge number can't reach the Decimal maths.
+	if not WHOLE_AMOUNT.match(text) or not int(text.split(".")[0]):
+		frappe.throw(_("Type the amount received as whole shillings, for example 120,000."))
+	return Decimal(text.split(".")[0])
+
+
+def statement_time(value, time_zone):
+	"""The time on the M-Pesa statement, typed in the site's own zone (else Dar es Salaam), as naive UTC."""
+	try:
+		moment = get_datetime(value)
+	except Exception:
+		moment = None
+	if not moment:
+		frappe.throw(_("{0} is not a valid payment time.").format(frappe.bold(value)))
+	zone = site_zone(time_zone or STATEMENT_ZONE)
+	return moment.replace(tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
+
+
+def _send_rejection(row, record):
+	"""One queued email to the owner, in the site's language, with the reason (spec 0034 AC-12)."""
+	if not row.owner_email:
+		return
+	lang = receipt_language(row.language)
+	company = row.company_name or row.site
+	lines = [
+		_("We couldn't confirm the M-Pesa payment {0} for {1}.", lang=lang).format(
+			record.transaction_id, company
+		),
+		_("Reason: {0}", lang=lang).format(record.reject_reason),
+		_(
+			"Check the transaction ID in your M-Pesa message, then send it again from the Subscription page in your books.",
+			lang=lang,
+		),
+	]
+	try:
+		frappe.sendmail(
+			recipients=[row.owner_email],
+			subject=_("Your Lipa Namba payment couldn't be confirmed", lang=lang),
+			message="<br>".join(frappe.utils.escape_html(line) for line in lines),
+			reference_doctype=LIPA_NAMBA,
+			reference_name=record.name,
+		)
+	except Exception:
+		frappe.log_error(f"Lipa Namba rejection email could not be queued for {row.name}")
