@@ -324,6 +324,16 @@ class IntegrationTestReject(ConfirmTestCase):
 		self.assertFalse(frappe.db.get_value(SITE, self.row.name, "paid_until"))
 		self.queue_push.assert_not_called()
 
+	def test_the_rejection_email_is_written_in_the_site_language(self):
+		# covers: AC-12, AC-17 (Swahili for a `sw` site)
+		with patch("rarebooks_control.billing.frappe.sendmail") as sendmail:
+			billing.reject_lipa_namba(self.name, "Wrong number")
+		kwargs = sendmail.call_args.kwargs
+		self.assertEqual(kwargs["recipients"], ["owner@example.com"])
+		self.assertIn("Lipa Namba hayakuweza", kwargs["subject"])
+		self.assertIn("Sababu: Wrong number", kwargs["message"])
+		self.assertIn("QAB12CD34E", kwargs["message"])
+
 	def test_a_reject_needs_a_reason_and_a_reported_record(self):
 		self.assertRaisesRegex(frappe.ValidationError, "reason", billing.reject_lipa_namba, self.name, "  ")
 		billing.reject_lipa_namba(self.name, "Wrong number")
