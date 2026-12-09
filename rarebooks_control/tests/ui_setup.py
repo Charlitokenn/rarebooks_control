@@ -1,4 +1,5 @@
-"""Data for the desk UI tests of the Books Bulk Import form (spec 0025), made with `bench execute`.
+"""Data for the desk UI tests, made with `bench execute`: the Books Bulk Import form (spec 0025) and the Lipa Namba
+Confirm dialog (spec 0035 AC-13).
 
 `playwright/tests/bulk_import_form.spec.js` calls `prepare` once and reads the JSON it returns. The control app
 turns on two factor auth for every role (`install.enable_two_factor_auth`), so the spec logs in with the
@@ -9,12 +10,15 @@ in the control site's cache, so the form never calls a customer site; the spec s
 import json
 import secrets
 import uuid
+from datetime import timedelta
 
 import frappe
 from frappe.twofactor import get_otpsecret_for_, set_default
 from frappe.utils.password import update_password
 
 from rarebooks_control import bulk_import
+from rarebooks_control.signing import utc_now
+from rarebooks_control.tests.control import make_plan
 from rarebooks_control.tests.data_model import BILLING_MANAGER, make_role_users, make_site
 from rarebooks_control.tests.test_bulk_import import TYPES
 
@@ -100,3 +104,41 @@ def _import(site: str, rows: list[dict]) -> str:
 		{"doctype": DOCTYPE, "hosted_site": site, "import_type": ITEM, "rows": json.dumps(rows)}
 	)
 	return doc.insert().name
+
+
+def prepare_lipa_namba(time_zone: str = "") -> dict:
+	"""For `playwright/tests/lipa_namba_confirm.spec.js` (spec 0035 AC-13): a Billing Manager whose own User time
+	zone is `time_zone` (empty for none), a Nairobi shop and a Desk Lipa Namba record to confirm. Returns the
+	login, the record and the statement time to type, yesterday at 13:00 in Nairobi. Refused unless the site
+	allows tests."""
+	if not frappe.conf.allow_tests:
+		frappe.throw("ui_setup.prepare_lipa_namba runs only on a site with allow_tests set.")
+	frappe.set_user("Administrator")
+	make_role_users()
+	password = secrets.token_urlsafe(16)
+	update_password(BILLING_MANAGER, password)
+	set_default(f"{BILLING_MANAGER}_otplogin", 1)
+	frappe.db.set_value("User", BILLING_MANAGER, "time_zone", time_zone or None)
+
+	if not frappe.db.exists(
+		"Books Plan", {"provider": "ClickPesa", "billing_period": "Yearly", "enabled": 1, "test_only": 0}
+	):
+		make_plan(amount=120000)
+	tag = secrets.token_hex(4)
+	site = make_site(
+		f"ui-lipa-{tag}.example.com", time_zone="Africa/Nairobi", company_name=f"Duka {tag}"
+	).name
+	record = frappe.get_doc(
+		{"doctype": "Books Lipa Namba Payment", "site": site, "transaction_id": f"UI{tag.upper()}X"}
+	).insert(ignore_permissions=True)
+	nairobi_now = utc_now() + timedelta(hours=3)
+	typed = f"{(nairobi_now - timedelta(days=1)).date()} 13:00"
+	frappe.db.commit()
+	return {
+		"user": BILLING_MANAGER,
+		"password": password,
+		"otp_secret": get_otpsecret_for_(BILLING_MANAGER),
+		"record": record.name,
+		"typed": typed,
+		"expected_utc": f"{(nairobi_now - timedelta(days=1)).date()} 10:00:00",
+	}
