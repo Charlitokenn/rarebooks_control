@@ -17,7 +17,7 @@ frappe.ui.form.on("Books Lipa Namba Payment", {
 });
 
 async function confirm_payment(frm) {
-	// The statement time is read in the shop's own time zone, as the server does (spec 0034).
+	// The statement time is read in the shop's own time zone, as the server does (spec 0034, spec 0035 AC-13).
 	const { message: site } = await frappe.db.get_value("Books Hosted Site", frm.doc.site, "time_zone");
 	const time_zone = (site && site.time_zone) || "Africa/Dar_es_Salaam";
 	const dialog = new frappe.ui.Dialog({
@@ -31,9 +31,12 @@ async function confirm_payment(frm) {
 				reqd: 1,
 			},
 			{
+				// Spec 0035 AC-13: plain text, so the browser sends exactly what was typed. A Datetime control
+				// would shift it by the Billing Manager's own User time zone before the server reads it.
 				fieldname: "paid_on",
-				fieldtype: "Datetime",
+				fieldtype: "Data",
 				label: __("Payment time on the M-Pesa statement"),
+				placeholder: "YYYY-MM-DD HH:mm",
 				description: __("In the shop's time zone, {0}", [time_zone]),
 				reqd: 1,
 				change: () => show_preview(frm, dialog),
@@ -46,7 +49,7 @@ async function confirm_payment(frm) {
 				.xcall("rarebooks_control.billing.confirm_lipa_namba", {
 					name: frm.doc.name,
 					amount_received: values.amount_received,
-					paid_on: values.paid_on,
+					paid_on: values.paid_on.trim(),
 				})
 				.then((result) => {
 					dialog.hide();
@@ -62,9 +65,9 @@ async function confirm_payment(frm) {
 }
 
 function show_preview(frm, dialog) {
-	const paid_on = dialog.get_value("paid_on");
+	const paid_on = (dialog.get_value("paid_on") || "").trim();
 	const field = dialog.get_field("preview");
-	if (!paid_on) {
+	if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(paid_on)) {
 		field.$wrapper.empty();
 		return;
 	}

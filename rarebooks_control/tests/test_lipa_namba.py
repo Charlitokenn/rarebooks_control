@@ -1,4 +1,6 @@
-"""Spec 0034: Lipa Namba payments, reported by a customer site and confirmed or rejected by a Billing Manager."""
+"""Spec 0034 and spec 0035: Lipa Namba payments, recorded in desk and confirmed or rejected by a Billing Manager.
+
+Spec 0035 retired the customer report flow (AC-11); `Page` records from 0034 stay confirmable."""
 
 from datetime import timedelta
 from threading import Barrier, Thread
@@ -53,7 +55,7 @@ class LipaNambaTestCase(IntegrationTestCase):
 		reset_billing()
 		frappe.db.delete("Books Plan")
 		self.plan = make_plan(amount=120000)
-		self.ops = patch("rarebooks_control.api.send_ops").start()
+		self.ops = patch("rarebooks_control.alerts.send_ops").start()
 		self.addCleanup(patch.stopall)
 		self.row = make_site("duka.rarebooks.app")
 
@@ -63,83 +65,23 @@ class LipaNambaTestCase(IntegrationTestCase):
 		super().tearDown()
 
 
-class IntegrationTestReportEndpoint(LipaNambaTestCase):
-	def test_a_valid_report_is_kept_and_emailed_once(self):
-		# covers: AC-7, AC-16 (no billing change)
-		status, body = report(self.row, " qab12cd34e ")
-		self.assertEqual((status, body), (200, {"reference": "QAB12CD34E", "status": "Reported"}))
-		record = frappe.get_doc(LIPA_NAMBA, records()[0].name)
-		self.assertEqual((record.status, record.source, record.site), ("Reported", "Page", self.row.name))
-		self.assertEqual((record.plan, int(record.amount_expected)), (self.plan.name, 120000))
-		self.assertEqual(self.ops.call_count, 1)
-		self.assertIn("QAB12CD34E", " ".join(self.ops.call_args.args[1]))
-		row = frappe.get_doc(SITE, self.row.name)
-		self.assertFalse(row.paid_until)
-		self.assertFalse(row.provider)
-
-	def test_a_bad_id_answers_400(self):
-		# covers: AC-7 (checked again on the control site)
-		for value in ("abc", "QAB12CD34E1X2", "QAB-12CD34", 12345678):
-			with self.subTest(value=value):
-				status, _ = report(self.row, value)
-				self.assertEqual(status, 400)
-		self.assertEqual(records(), [])
-
-	def test_the_same_id_twice_for_one_site_gives_one_record_and_one_email(self):
-		# covers: AC-7 (same site and Reported)
-		report(self.row)
-		status, body = report(self.row)
-		self.assertEqual((status, body["status"]), (200, "Reported"))
-		self.assertEqual(len(records()), 1)
-		self.assertEqual(self.ops.call_count, 1)
-
-	def test_the_same_id_from_another_site_is_refused_without_naming_it(self):
-		# covers: AC-7 (any other site)
-		report(self.row)
-		other = make_site("other.rarebooks.app")
-		status, body = report(other)
-		self.assertEqual((status, body), (409, {"refusal": "reference_used"}))
-		self.assertNotIn(self.row.name, frappe.as_json(body))
-
-	def test_a_confirmed_id_is_refused(self):
-		# covers: AC-7 (same site and Confirmed)
-		report(self.row)
-		frappe.db.set_value(LIPA_NAMBA, records()[0].name, "status", "Confirmed")
-		self.assertEqual(report(self.row), (409, {"refusal": "reference_used"}))
-
-	def test_a_rejected_id_reported_again_opens_it_again(self):
-		# covers: AC-7 (same site and Rejected)
-		report(self.row)
-		name = records()[0].name
-		frappe.db.set_value(LIPA_NAMBA, name, {"status": "Rejected", "reported_on": "2026-01-01 00:00:00"})
-		self.assertEqual(report(self.row)[0], 200)
-		record = frappe.get_doc(LIPA_NAMBA, name)
-		self.assertEqual(record.status, "Reported")
-		self.assertGreater(str(record.reported_on), "2026-01-02")
-		self.assertEqual(self.ops.call_count, 2)
-
-	def test_a_fourth_open_report_is_refused(self):
-		# covers: AC-7 (3 open records)
-		for reference in ("AAAA11111", "BBBB22222", "CCCC33333"):
-			self.assertEqual(report(self.row, reference)[0], 200)
-		self.assertEqual(report(self.row, "DDDD44444"), (409, {"refusal": "too_many_reports"}))
-		self.assertEqual(len(records()), 3)
-
-	def test_refusals_before_any_record(self):
-		with patch("rarebooks_control.api.removal.is_being_removed", return_value=True):
-			self.assertEqual(report(self.row), (409, {"refusal": "being_removed"}))
-		frappe.db.set_value("Books Plan", self.plan.name, "enabled", 0)
+class IntegrationTestRetiredReportEndpoint(LipaNambaTestCase):
+	def test_a_signed_report_answers_plan_not_offered_and_keeps_nothing(self):
+		# covers: spec 0035 AC-11 (signed 409, no record, no email)
 		self.assertEqual(report(self.row), (409, {"refusal": "plan_not_offered"}))
-		pending = make_site("pending.rarebooks.app", config_status="Pending")
-		self.assertEqual(report(pending), (409, {"refusal": "config_pending"}))
+		self.assertEqual(records(), [])
+		self.ops.assert_not_called()
+		self.assertFalse(frappe.db.exists("Email Queue", {"reference_doctype": LIPA_NAMBA}))
+
+	def test_a_report_is_refused_the_same_way_whatever_it_carries(self):
+		# covers: spec 0035 AC-11 (any body)
+		for value in ("abc", "QAB12CD34E", 12345678, None):
+			with self.subTest(value=value):
+				self.assertEqual(report(self.row, value), (409, {"refusal": "plan_not_offered"}))
 		self.assertEqual(records(), [])
 
-	def test_a_live_paypal_subscription_is_refused(self):
-		frappe.db.set_value(SITE, self.row.name, {"provider": "PayPal", "provider_reference": "I-LIVE"})
-		with patch("rarebooks_control.api.paypal.get_subscription", return_value={"status": "ACTIVE"}):
-			self.assertEqual(report(self.row), (409, {"refusal": "already_subscribed"}))
-
-	def test_an_unsigned_report_is_refused(self):
+	def test_an_unsigned_report_is_still_refused_401(self):
+		# covers: spec 0035 AC-11 (the signature is checked first)
 		response = call(api.report_lipa_namba, report_body(self.row.name), "wrong-secret")
 		self.assertEqual(response.status_code, 401)
 		self.assertEqual(records(), [])
@@ -165,7 +107,7 @@ class IntegrationTestDeskRecord(LipaNambaTestCase):
 			(record.transaction_id, record.status, record.source), ("QZZ98YY77X", "Reported", "Desk")
 		)
 		self.assertEqual(int(record.amount_expected), 120000)
-		self.assertEqual(self.ops.call_count, 0)
+		self.ops.assert_not_called()
 
 	def test_the_status_changes_only_through_billing(self):
 		record = frappe.get_doc(
@@ -213,8 +155,17 @@ class IntegrationTestDeskRecord(LipaNambaTestCase):
 
 
 def statement(moment) -> str:
-	"""A naive UTC moment as the Dar es Salaam wall time a Billing Manager types (UTC+3)."""
-	return str(moment + timedelta(hours=3)).split(".")[0]
+	"""A naive UTC moment as the Dar es Salaam wall time a Billing Manager types (UTC+3), to the minute."""
+	return (moment + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
+
+
+def page_record(site: str, transaction_id: str = "QAB12CD34E") -> str:
+	"""A `Page` record as the 0034 report flow left it, so these tests prove such records stay confirmable."""
+	record = frappe.new_doc(LIPA_NAMBA)
+	record.update({"site": site, "transaction_id": transaction_id, "source": "Page"})
+	record.flags.lipa_namba_write = True
+	record.insert(ignore_permissions=True)
+	return record.name
 
 
 class ConfirmTestCase(LipaNambaTestCase):
@@ -224,8 +175,7 @@ class ConfirmTestCase(LipaNambaTestCase):
 		make_outgoing_email_account()
 		frappe.db.set_value(SITE, self.row.name, {"time_zone": "Africa/Dar_es_Salaam", "language": "sw"})
 		self.queue_push = patch("rarebooks_control.push.queue_push").start()
-		report(self.row)
-		self.name = records()[0].name
+		self.name = page_record(self.row.name)
 		frappe.set_user(BILLING_MANAGER)
 
 	def confirm(self, amount="120,000", paid_on=None):
@@ -236,16 +186,16 @@ class ConfirmTestCase(LipaNambaTestCase):
 class IntegrationTestConfirm(ConfirmTestCase):
 	def test_a_confirm_buys_a_year_like_clickpesa_and_pushes_it(self):
 		# covers: AC-10, AC-16 (only the confirm writes paid_until)
-		paid = utc_now() - timedelta(hours=1)
+		paid = (utc_now() - timedelta(hours=1)).replace(second=0, microsecond=0)
 		result = self.confirm(paid_on=statement(paid))
 		row = frappe.get_doc(SITE, self.row.name)
-		expected = clickpesa_paid_until(None, paid.replace(microsecond=0), row.trial_ends_on, row.time_zone)
+		expected = clickpesa_paid_until(None, paid, row.trial_ends_on, row.time_zone)
 		self.assertEqual(result, {"status": "Confirmed", "paid_until": str(expected)})
 		self.assertEqual(
 			(row.provider, row.provider_reference, row.billing_period, row.auto_renews),
 			("Lipa Namba", "QAB12CD34E", "Yearly", 0),
 		)
-		self.assertEqual(get_datetime(row.last_payment_on), paid.replace(microsecond=0))
+		self.assertEqual(get_datetime(row.last_payment_on), paid)
 		record = frappe.get_doc(LIPA_NAMBA, self.name)
 		self.assertEqual(
 			(record.status, record.confirmed_by, int(record.amount_received)),
@@ -285,6 +235,43 @@ class IntegrationTestConfirm(ConfirmTestCase):
 		self.assertRaisesRegex(
 			frappe.ValidationError, "30 days", self.confirm, paid_on=statement(utc_now() - timedelta(days=31))
 		)
+
+	def test_the_statement_time_must_be_written_yyyy_mm_dd_hh_mm(self):
+		# covers: spec 0035 AC-13 (anything else is refused, the preview included)
+		message = "Write the time as YYYY-MM-DD HH:mm"
+		for value in (
+			"2026-12-08T13:00",
+			"2026-12-08 13:00:00",
+			"08/12/2026 13:00",
+			"2026-12-08",
+			"",
+			"2026-13-08 13:00",
+		):
+			with self.subTest(value=value):
+				self.assertRaisesRegex(
+					frappe.ValidationError, message, billing.confirm_lipa_namba, self.name, "120000", value
+				)
+				self.assertRaisesRegex(
+					frappe.ValidationError, message, billing.preview_lipa_namba, self.name, value
+				)
+		self.assertEqual(frappe.db.get_value(LIPA_NAMBA, self.name, "status"), "Reported")
+
+	def test_the_statement_time_is_read_in_the_shop_zone_whatever_the_user_zone(self):
+		# covers: spec 0035 AC-13 (a Nairobi shop: 13:00 is 10:00 UTC, for a Billing Manager on Tokyo or on none)
+		self.assertEqual(
+			str(billing.statement_time("2026-12-08 13:00", "Africa/Nairobi")), "2026-12-08 10:00:00"
+		)
+		self.assertEqual(str(billing.statement_time(" 2026-12-08 13:00 ", None)), "2026-12-08 10:00:00")
+		frappe.db.set_value(SITE, self.row.name, "time_zone", "Africa/Nairobi")
+		paid_on = statement(utc_now() - timedelta(hours=2))
+		expected = get_datetime(paid_on) - timedelta(hours=3)
+		for zone in ("Asia/Tokyo", None):
+			with self.subTest(zone=zone):
+				frappe.db.set_value("User", BILLING_MANAGER, "time_zone", zone)
+				frappe.local.user_time_zone = None
+				self.assertEqual(billing.statement_time(paid_on, "Africa/Nairobi"), expected)
+		self.assertEqual(self.confirm(paid_on=paid_on)["status"], "Confirmed")
+		self.assertEqual(get_datetime(frappe.db.get_value(LIPA_NAMBA, self.name, "paid_on")), expected)
 
 	def test_a_removed_site_or_live_paypal_is_refused(self):
 		# covers: AC-10
@@ -362,6 +349,15 @@ class IntegrationTestReject(ConfirmTestCase):
 		self.assertIn("Sababu: Wrong number", kwargs["message"])
 		self.assertIn("QAB12CD34E", kwargs["message"])
 
+	def test_the_rejection_email_asks_for_the_message_on_whatsapp_or_chat(self):
+		# covers: spec 0035 AC-12 (no more "send it again from the Subscription page")
+		frappe.db.set_value(SITE, self.row.name, "language", "en")
+		with patch("rarebooks_control.billing.frappe.sendmail") as sendmail:
+			billing.reject_lipa_namba(self.name, "Wrong number")
+		message = sendmail.call_args.kwargs["message"]
+		self.assertIn("Send us your M-Pesa message again on WhatsApp or in the support chat.", message)
+		self.assertNotIn("Subscription page", message)
+
 	def test_a_reject_needs_a_reason_and_a_reported_record(self):
 		self.assertRaisesRegex(frappe.ValidationError, "reason", billing.reject_lipa_namba, self.name, "  ")
 		billing.reject_lipa_namba(self.name, "Wrong number")
@@ -395,22 +391,6 @@ class IntegrationTestParallelConfirms(ConfirmTestCase):
 		self.assertEqual(results.count("Confirmed"), 1, results)
 		self.assertIn("already", " ".join(str(result) for result in results))
 		self.assertEqual(frappe.db.count("Books Payment Event", {"event_id": f"lipa:{self.name}"}), 1)
-
-
-class IntegrationTestParallelReports(LipaNambaTestCase):
-	def test_two_first_reports_at_once_give_one_record(self):
-		# covers: AC-15 (the site row is locked first; a duplicate entry maps to the matrix, never a 500)
-		frappe.db.commit()
-		self.addCleanup(commit_cleanup)
-		statuses = run_together(
-			lambda: call(api.report_lipa_namba, report_body(self.row.name), self.secret()).status_code
-		)
-		self.assertEqual(statuses, [200, 200])
-		self.assertEqual(len(records()), 1)
-		self.assertEqual(self.ops.call_count, 1)
-
-	def secret(self):
-		return self.row.get_password("control_secret")
 
 
 def commit_cleanup():

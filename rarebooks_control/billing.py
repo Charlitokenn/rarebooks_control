@@ -7,7 +7,7 @@ disagree, and nothing changes from a webhook body alone.
 
 import json
 import re
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import frappe
@@ -800,6 +800,9 @@ STATEMENT_ZONE = "Africa/Dar_es_Salaam"
 # A payment may be confirmed up to this long before it was reported (AC-10).
 STATEMENT_WINDOW = timedelta(days=30)
 AHEAD_WARNING = timedelta(days=30)
+# Spec 0035 AC-13: the statement time as typed in the Confirm dialog.
+STATEMENT_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+STATEMENT_FORMAT = "%Y-%m-%d %H:%M"
 # Whole TZS: up to 12 digits, with an optional fraction of zeros only.
 WHOLE_AMOUNT = re.compile(r"^\d{1,12}(\.0+)?$")
 
@@ -932,13 +935,18 @@ def whole_tzs(value) -> Decimal:
 
 
 def statement_time(value, time_zone):
-	"""The time on the M-Pesa statement, typed in the site's own zone (else Dar es Salaam), as naive UTC."""
+	"""The time on the M-Pesa statement, typed in the site's own zone (else Dar es Salaam), as naive UTC.
+
+	Spec 0035 AC-13: only `YYYY-MM-DD HH:mm` is read, exactly as typed, never through a desk Datetime control
+	that would shift it by the Billing Manager's own User time zone.
+	"""
+	text = value.strip() if isinstance(value, str) else ""
 	try:
-		moment = get_datetime(value)
-	except Exception:
+		moment = datetime.strptime(text, STATEMENT_FORMAT) if STATEMENT_PATTERN.match(text) else None
+	except ValueError:
 		moment = None
 	if not moment:
-		frappe.throw(_("{0} is not a valid payment time.").format(frappe.bold(value)))
+		frappe.throw(_("Write the time as YYYY-MM-DD HH:mm, as on the M-Pesa statement."))
 	zone = site_zone(time_zone or STATEMENT_ZONE)
 	return moment.replace(tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
 
@@ -954,10 +962,7 @@ def _send_rejection(row, record):
 			record.transaction_id, company
 		),
 		_("Reason: {0}", lang=lang).format(record.reject_reason),
-		_(
-			"Check the transaction ID in your M-Pesa message, then send it again from the Subscription page in your books.",
-			lang=lang,
-		),
+		_("Send us your M-Pesa message again on WhatsApp or in the support chat.", lang=lang),
 	]
 	try:
 		frappe.sendmail(
