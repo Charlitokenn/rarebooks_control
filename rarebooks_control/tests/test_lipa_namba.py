@@ -68,10 +68,13 @@ class LipaNambaTestCase(IntegrationTestCase):
 class IntegrationTestRetiredReportEndpoint(LipaNambaTestCase):
 	def test_a_signed_report_answers_plan_not_offered_and_keeps_nothing(self):
 		# covers: spec 0035 AC-11 (signed 409, no record, no email)
+		# Compared with the queue before the call, so an email left by a manual check on this site
+		# doesn't fail the test: what matters is that the report adds none.
+		before = set(frappe.get_all("Email Queue", pluck="name"))
 		self.assertEqual(report(self.row), (409, {"refusal": "plan_not_offered"}))
 		self.assertEqual(records(), [])
 		self.ops.assert_not_called()
-		self.assertFalse(frappe.db.exists("Email Queue", {"reference_doctype": LIPA_NAMBA}))
+		self.assertEqual(set(frappe.get_all("Email Queue", pluck="name")) - before, set())
 
 	def test_a_report_is_refused_the_same_way_whatever_it_carries(self):
 		# covers: spec 0035 AC-11 (any body)
