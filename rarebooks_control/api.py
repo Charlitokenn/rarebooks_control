@@ -12,32 +12,26 @@ from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
 import frappe
-from frappe import _
-from frappe.utils import get_url_to_form, getdate, now_datetime
+from frappe.utils import getdate, now_datetime
 from werkzeug.wrappers import Response
 
 from rarebooks_control import billing, removal, signing
-from rarebooks_control.alerts import send_ops
 from rarebooks_control.providers import cloudflare, paypal
 from rarebooks_control.providers.clickpesa import ClickPesaError
 from rarebooks_control.providers.paypal import PayPalError
-from rarebooks_control.rarebooks_control.doctype.books_lipa_namba_payment.books_lipa_namba_payment import (
-	normalize_reference,
-)
+from rarebooks_control.rarebooks_control.doctype.books_lipa_namba_settings import books_lipa_namba_settings
 from rarebooks_control.rarebooks_control.doctype.books_plan.books_plan import CURRENCY_STEP
 from rarebooks_control.state import site_state
 
 SITE = "Books Hosted Site"
 CHECKOUT = "Books Checkout"
-LIPA_NAMBA = "Books Lipa Namba Payment"
 PROVIDERS = ("ClickPesa", "PayPal")
 BILLING_PERIODS = ("Monthly", "Yearly")
 FACTS = ("trial_ends_on", "time_zone", "language", "company_name")
 FACT_LENGTH = 140
 REUSE_WINDOW = timedelta(hours=24)
+LIPA_NAMBA_HASH = "lipa_namba_hash"
 GET_STATE_LIMIT, CHECKOUT_LIMIT, REPORT_LIMIT = 30, 10, 5
-# Open (`Reported`) Lipa Namba reports a site may have at once (spec 0034 AC-7).
-OPEN_REPORTS_CAP = 3
 CONFLICT, BAD_REQUEST, TOO_MANY, PROVIDER_FAILED = 409, 400, 429, 502
 
 
@@ -53,7 +47,11 @@ def get_state() -> Response:
 		return request.answer({"refusal": "config_pending"}, CONFLICT)
 	_store_facts(row, request.body)
 	state = {**site_state(row), "issued_at": request.issued_at}
-	return request.answer({"state": state, "plans": offered_plans(row)})
+	content = {"state": state, "plans": offered_plans(row)}
+	if LIPA_NAMBA_HASH in request.body:
+		# Spec 0035 AC-8: only a ClickPesa site sends the key; one without it (PayPal, an older release) gets no block.
+		content["lipa_namba"] = books_lipa_namba_settings.state_block(request.body.get(LIPA_NAMBA_HASH))
+	return request.answer(content)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -102,89 +100,16 @@ def create_checkout() -> Response:
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def report_lipa_namba() -> Response:
-	"""Keep a site's report of a Lipa Namba (M-Pesa) payment for a Billing Manager to confirm (spec 0034 AC-7).
+	"""Retired by spec 0035 AC-11: payments now come in by WhatsApp or the support chat and are recorded in desk.
 
-	A report never changes billing (AC-16). Lock order is the site row, then the record (AC-15).
+	The signature is still checked, then every report answers a signed 409 `plan_not_offered`, with no record and
+	no email, so an older customer release sends people to the support chat.
 	"""
 	verified = _verify_site("report_lipa_namba", REPORT_LIMIT)
 	if not isinstance(verified, tuple):
 		return verified
-	request, row = verified
-	reference = normalize_reference(request.body.get("transaction_id"))
-	if not reference:
-		return request.answer({}, BAD_REQUEST)
-	try:
-		return _report_lipa_namba(request, row.name, reference)
-	except (frappe.DuplicateEntryError, frappe.QueryDeadlockError):
-		# A report of the same ID committed while this one waited (AC-15): start again from the site lock, so
-		# the matrix below sees that record instead of a 500.
-		frappe.db.rollback()
-		return _report_lipa_namba(request, row.name, reference)
-
-
-def _report_lipa_namba(request, site: str, reference: str) -> Response:
-	row = frappe.get_doc(SITE, site, for_update=True)
-	if row.config_status != "Active" or row.pool_status in ("Building", "Ready"):
-		return request.answer({"refusal": "config_pending"}, CONFLICT)
-	_store_facts(row, request.body)
-	if removal.is_being_removed(row.name):
-		return request.answer({"refusal": "being_removed"}, CONFLICT)
-	try:
-		subscribed = _has_live_subscription(row)
-	except PayPalError as error:
-		frappe.db.rollback()
-		frappe.log_error("Billing: report_lipa_namba could not ask PayPal about the subscription", str(error))
-		return request.answer({}, PROVIDER_FAILED)
-	if subscribed:
-		return request.answer({"refusal": "already_subscribed"}, CONFLICT)
-	if not plan_for(row, "ClickPesa", "Yearly"):
-		return request.answer({"refusal": "plan_not_offered"}, CONFLICT)
-
-	reported = {"reference": reference, "status": "Reported"}
-	existing = frappe.db.get_value(
-		LIPA_NAMBA, {"transaction_id": reference}, ["name", "site", "status"], as_dict=True, for_update=True
-	)
-	if existing and (existing.site != row.name or existing.status == "Confirmed"):
-		# Never names the other site.
-		return request.answer({"refusal": "reference_used"}, CONFLICT)
-	if existing and existing.status == "Reported":
-		return request.answer(reported)
-	if existing:
-		record = frappe.get_doc(LIPA_NAMBA, existing.name)
-		record.status, record.reported_on = "Reported", signing.utc_now()
-		record.flags.lipa_namba_write = True
-		record.save(ignore_permissions=True)
-	else:
-		if frappe.db.count(LIPA_NAMBA, {"site": row.name, "status": "Reported"}) >= OPEN_REPORTS_CAP:
-			return request.answer({"refusal": "too_many_reports"}, CONFLICT)
-		record = frappe.new_doc(LIPA_NAMBA)
-		record.update({"site": row.name, "transaction_id": reference, "source": "Page"})
-		record.flags.lipa_namba_write = True
-		record.insert(ignore_permissions=True)
-	_alert_lipa_namba(row, record)
-	return request.answer(reported)
-
-
-def _alert_lipa_namba(row, record):
-	"""One ops email per report, with the site's other open reports (spec 0034 AC-7)."""
-	others = frappe.get_all(
-		LIPA_NAMBA,
-		filters={"site": row.name, "status": "Reported", "name": ("!=", record.name)},
-		pluck="transaction_id",
-		order_by="reported_on asc",
-	)
-	lines = [
-		_("Check the M-Pesa statement, then confirm or reject it: {0}").format(
-			get_url_to_form(LIPA_NAMBA, record.name)
-		),
-		_("Site {0}, company {1}.").format(row.name, row.company_name or ""),
-		_("Transaction ID {0}, expected {1} {2}.").format(
-			record.transaction_id, billing.whole_amount(record.amount_expected), record.currency
-		),
-	]
-	if others:
-		lines.append(_("Other open reports for this site: {0}").format(", ".join(others)))
-	send_ops(_("Lipa Namba payment reported for {0}").format(row.name), lines)
+	request, _row = verified
+	return request.answer({"refusal": "plan_not_offered"}, CONFLICT)
 
 
 def _has_live_subscription(row) -> bool:
