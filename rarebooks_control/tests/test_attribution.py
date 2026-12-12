@@ -83,6 +83,27 @@ class TestRequestSite(OnboardingTestCase):
 				row = self.signup()
 				self.assertEqual([row.get(tag) for tag in (*TAGS, "utm_first_seen")], [None] * 6)
 
+	# covers: AC-13 (with no PostHog key the source still reaches the desk, and nothing is sent)
+	def test_with_no_posthog_key_the_tags_are_stored_and_no_event_is_queued(self):
+		jobs = []
+		real_enqueue = frappe.enqueue
+
+		def record(method, **kwargs):
+			jobs.append(method)
+			if method != SEND:
+				return real_enqueue(method, **kwargs)
+
+		with (
+			patch.dict(frappe.conf, {"posthog_project_key": ""}),
+			patch("frappe.enqueue", side_effect=record),
+		):
+			status, body = self.ask(onboarding.request_site, ASK, attribution={**TAGS, "first_seen": SCAN})
+		self.assertEqual(status, 200, body)
+		row = self.signup()
+		self.assertEqual({tag: row.get(tag) for tag in TAGS}, TAGS)
+		self.assertEqual(row.utm_first_seen, datetime(2026, 12, 1, 8, 30))
+		self.assertNotIn(SEND, jobs)
+
 	# covers: AC-5
 	def test_a_repeat_call_never_changes_the_first_tags(self):
 		self.ask(onboarding.request_site, ASK, attribution={"utm_source": "flyer"})
