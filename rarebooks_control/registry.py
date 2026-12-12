@@ -322,6 +322,11 @@ WORKING = "Working"
 DOMAIN_ACTIVE = "Active"
 DOMAIN_FAILED = "Failed"
 STEP_WAIT = timedelta(hours=2)
+# Frappe Cloud's resolver keeps a "no CNAME" answer for about 15 minutes. Asked a second after the CNAME is
+# made, it can catch a Cloudflare nameserver that doesn't serve the record yet, then reads the miss as a
+# conflict until it expires (seen live on 2026-12-12: 15 minutes, twice). So the first `check_dns` waits until
+# the record has settled; a record never checked too early was seen within about a minute (spec 0012 AC-7).
+DNS_SETTLE = timedelta(seconds=90)
 CLEANUP_WAIT = timedelta(hours=24)
 DIGEST_WAIT = timedelta(minutes=30)
 CERTIFICATE_RETRY_SECONDS = 30 * 60
@@ -677,6 +682,8 @@ def _frappe_cloud_step(row) -> StepOutcome:
 	domain = _domain(row)
 	if _cloud_domain(row):
 		return StepOutcome(done=True)
+	if utc_now() - row.domain_step_started_on < DNS_SETTLE:
+		return StepOutcome(reason="the new DNS record is settling before Frappe Cloud checks it")
 	if not frappe_cloud.check_dns(row.site, domain):
 		return StepOutcome(reason="Frappe Cloud doesn't see the DNS record yet")
 	_check_bench_group(row.site)

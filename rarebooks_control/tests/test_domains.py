@@ -328,6 +328,21 @@ class TestSteps(DomainTestCase):
 		self.assertEqual(self.step(), ("Working", "Frappe Cloud"))
 		self.send_ops.assert_not_called()
 
+	def test_frappe_cloud_is_not_asked_until_the_new_record_has_settled(self):
+		# covers: AC-7. A check_dns a second after the CNAME is made can poison Frappe Cloud's resolver for about
+		# 15 minutes (two sign ups on 2026-12-12), so the step waits DNS_SETTLE before its first check_dns.
+		with patch.object(registry, "DNS_SETTLE", timedelta(seconds=90)):
+			self.with_domain()
+			self.runs()
+			self.assertEqual(self.step(), ("Working", "Frappe Cloud"))
+			self.runs(2)
+			self.assertEqual(self.step(), ("Working", "Frappe Cloud"))
+			self.assertEqual(self.cloud.count("check_dns"), 0)
+			self.age_step(timedelta(seconds=91))
+			self.runs()
+			self.assertEqual(self.cloud.count("check_dns"), 1)
+			self.assertEqual(self.step(), ("Working", "Certificate"))
+
 	# covers: AC-7
 	def test_frappe_cloud_waits_for_dns_and_a_broken_certificate_is_retried_once_in_30_minutes(self):
 		self.with_domain()

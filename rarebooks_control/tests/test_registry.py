@@ -56,6 +56,8 @@ class RegistryTestCase(IntegrationTestCase):
 		)
 		self.cloud = FakeFrappeCloud()
 		self.start(self.cloud.patch())
+		# Steps run back to back here; the settling wait has its own test in test_domains.
+		self.start(patch.object(registry, "DNS_SETTLE", timedelta(0)))
 		self.dns = FakeCloudflare()
 		self.start(self.dns.patch())
 		self.sites = SiteStub()
