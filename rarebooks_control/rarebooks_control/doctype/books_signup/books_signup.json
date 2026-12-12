@@ -41,7 +41,15 @@
   "notified_status",
   "column_break_notice",
   "notify_started_on",
-  "notify_alerted_on"
+  "notify_alerted_on",
+  "section_break_source",
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "column_break_source",
+  "utm_content",
+  "utm_term",
+  "utm_first_seen"
  ],
  "fields": [
   {
@@ -301,12 +309,71 @@
    "fieldtype": "Datetime",
    "label": "Notify Alerted On",
    "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_break_source",
+   "fieldtype": "Section Break",
+   "label": "Source"
+  },
+  {
+   "description": "Campaign source. Kept when the row is anonymized.",
+   "fieldname": "utm_source",
+   "fieldtype": "Data",
+   "label": "UTM Source",
+   "length": 100,
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "description": "Campaign source. Kept when the row is anonymized.",
+   "fieldname": "utm_medium",
+   "fieldtype": "Data",
+   "label": "UTM Medium",
+   "length": 100,
+   "read_only": 1
+  },
+  {
+   "description": "Campaign source. Kept when the row is anonymized.",
+   "fieldname": "utm_campaign",
+   "fieldtype": "Data",
+   "label": "UTM Campaign",
+   "length": 100,
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_source",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Campaign source. Kept when the row is anonymized.",
+   "fieldname": "utm_content",
+   "fieldtype": "Data",
+   "label": "UTM Content",
+   "length": 100,
+   "read_only": 1
+  },
+  {
+   "description": "Campaign source. Kept when the row is anonymized.",
+   "fieldname": "utm_term",
+   "fieldtype": "Data",
+   "label": "UTM Term",
+   "length": 100,
+   "read_only": 1
+  },
+  {
+   "description": "Campaign source. Kept when the row is anonymized.",
+   "fieldname": "utm_first_seen",
+   "fieldtype": "Datetime",
+   "label": "UTM First Seen",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-11-28 12:00:00.000000",
+ "modified": "2026-12-12 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Rarebooks Control",
  "name": "Books Signup",

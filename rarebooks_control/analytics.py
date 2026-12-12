@@ -14,12 +14,12 @@ from decimal import ROUND_HALF_UP, Decimal
 import frappe
 from frappe.utils import get_datetime, getdate
 
+from rarebooks_control import attribution
 from rarebooks_control.providers import posthog
 from rarebooks_control.signing import utc_now
 from rarebooks_control.state import site_date
 
 SITE = "Books Hosted Site"
-SIGNUP = "Books Signup"
 # The marketing site's anonymous id, as posthog-js writes it (AC-17). Matched whole with `fullmatch`,
 # since a `$` would let a trailing newline through.
 DISTINCT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -76,11 +76,21 @@ def build_batch(
 	key = f"{event}:{site.name if site else signup.name}:{local_date or moment.isoformat()}"
 	event_uuid = str(uuid.uuid5(NAMESPACE, key))
 	timestamp = posthog.rfc3339(moment)
-	distinct_id = _distinct_id(site, signup)
 	properties = dict(props)
 	if site is None:
+		distinct_id = valid_distinct_id(signup.get("posthog_distinct_id")) or f"signup:{signup.name}"
 		return [_event(event, event_uuid, distinct_id, timestamp, properties)]
 
+	# One read of the site's Books Signup gives both the person and the campaign (spec 0037 AC-7). A failed
+	# read sends the event with no `acquisition_*` at all, never a wrong "none".
+	try:
+		site_signup = attribution.site_signup(site.name)
+		properties.update(attribution.acquisition(site_signup))
+	except Exception as error:
+		site_signup = None
+		_logger().warning(f"PostHog {event} has no campaign: {type(error).__name__}")
+	stored = site_signup.posthog_distinct_id if site_signup else None
+	distinct_id = valid_distinct_id(stored) or f"site:{site.name}"
 	properties.update({"$groups": {"site": site.name}, "site_key": site.name})
 	group = {
 		"$group_type": "site",
@@ -167,14 +177,6 @@ def _daily_events(site, now: datetime):
 		queue_event("trial_ended_unpaid", site=site, moment=now, local_date=today)
 	if site.paid_until and getdate(site.paid_until) == today - timedelta(days=LAPSE_DAYS):
 		queue_event("subscription_lapsed", site=site, moment=now, local_date=today)
-
-
-def _distinct_id(site, signup) -> str:
-	"""The marketing anonymous id when the sign up carried one, else `site:<site>` or `signup:<name>` (AC-16)."""
-	if site is None:
-		return valid_distinct_id(signup.get("posthog_distinct_id")) or f"signup:{signup.name}"
-	stored = frappe.db.get_value(SIGNUP, {"hosted_site": site.name}, "posthog_distinct_id")
-	return valid_distinct_id(stored) or f"site:{site.name}"
 
 
 def _event(event: str, event_uuid: str, distinct_id: str, timestamp: str, properties: dict) -> dict:

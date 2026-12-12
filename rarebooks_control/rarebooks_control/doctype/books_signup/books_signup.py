@@ -50,6 +50,12 @@ class BooksSignup(Document):
 		step: DF.Literal["", "Owner", "Domain"]
 		subdomain: DF.Data | None
 		time_zone: DF.Data
+		utm_campaign: DF.Data | None
+		utm_content: DF.Data | None
+		utm_first_seen: DF.Datetime | None
+		utm_medium: DF.Data | None
+		utm_source: DF.Data | None
+		utm_term: DF.Data | None
 	# end: auto-generated types
 
 	def validate(self):

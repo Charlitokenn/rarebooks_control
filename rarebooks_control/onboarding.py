@@ -24,7 +24,7 @@ from frappe import _
 from frappe.utils import validate_email_address
 from werkzeug.wrappers import Response
 
-from rarebooks_control import analytics, pool, registry, removal, removal_mail
+from rarebooks_control import analytics, attribution, pool, registry, removal, removal_mail
 from rarebooks_control.destinations import post
 from rarebooks_control.providers import cloudflare
 from rarebooks_control.registry import SubdomainCheckUnavailable
@@ -183,6 +183,8 @@ def request_site() -> Response:
 			"requested_on": utc_now(),
 			# The marketing site's anonymous id, kept only when it has the expected form (spec 0027 AC-17).
 			"posthog_distinct_id": analytics.valid_distinct_id(body.get("posthog_distinct_id")),
+			# The campaign tags of the first tagged visit, cleaned, set only here on insert (spec 0037 AC-5).
+			**attribution.signup_fields(body.get("attribution")),
 		}
 	)
 	try:
@@ -192,7 +194,9 @@ def request_site() -> Response:
 		frappe.db.rollback()
 		frappe.clear_messages()
 		return _after_duplicate(call, clerk_user_id, values["email_key"], label)
-	analytics.queue_event("site_requested", signup=row, moment=row.requested_on)
+	analytics.queue_event(
+		"site_requested", signup=row, props=attribution.signup_properties(row), moment=row.requested_on
+	)
 	frappe.db.commit()
 	queue_claim(row.name)
 	return _answer(call, _summary(row.name))

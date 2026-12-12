@@ -116,8 +116,14 @@ class TestBatch(AnalyticsTestCase):
 			self.assertIsInstance(item["properties"], dict)
 		self.assertEqual(event["timestamp"], "2026-11-28T12:00:00.123Z")
 		self.assertEqual(event["distinct_id"], "site:asha.rarebooks.cc")
+		# spec 0037 AC-7: a site with no Books Signup says so with `acquisition_source: "none"`.
 		self.assertEqual(
-			event["properties"], {"$groups": {"site": "asha.rarebooks.cc"}, "site_key": "asha.rarebooks.cc"}
+			event["properties"],
+			{
+				"$groups": {"site": "asha.rarebooks.cc"},
+				"site_key": "asha.rarebooks.cc",
+				"acquisition_source": "none",
+			},
 		)
 		self.assertEqual(group["event"], "$groupidentify")
 		self.assertEqual(group["properties"]["$group_type"], "site")
