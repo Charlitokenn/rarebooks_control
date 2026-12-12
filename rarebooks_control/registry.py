@@ -10,6 +10,7 @@ A desk action that fails at Frappe Cloud commits what it already wrote, then rai
 already be on the site is never lost to a rollback.
 """
 
+import logging
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -504,6 +505,15 @@ def _hurried(site: str) -> bool:
 	return bool(frappe.cache.get_value(_hurry_key(site)))
 
 
+def registry_logger() -> logging.Logger:
+	"""The registry log, at INFO at least. Frappe sets its loggers to ERROR in production, which drops the one line
+	a waiting domain step writes (spec 0012 AC-5), so a slow sign up leaves no trace of why it waited."""
+	logger = frappe.logger("rarebooks_control.registry")
+	if not logger.isEnabledFor(logging.INFO):
+		logger.setLevel(logging.INFO)
+	return logger
+
+
 def _hurry_key(site: str) -> str:
 	return f"domain-hurry:{site}"
 
@@ -561,9 +571,7 @@ def move_domain(site: str):
 			row.domain_step_started_on = utc_now()
 		row.save(ignore_permissions=True)
 	elif removal_mail._first_alert(f"domain-wait:{site}:{step}:{started}"):
-		frappe.logger("rarebooks_control.registry").info(
-			f"Registry: the {step} step of {site} waits: {outcome.reason}"
-		)
+		registry_logger().info(f"Registry: the {step} step of {site} waits: {outcome.reason}")
 
 
 def _domain_movable(row) -> bool:
@@ -771,9 +779,7 @@ def clean_domain(site: str):
 		dns_gone = _remove_record(row)
 		cloud_gone = _remove_cloud_domain(row)
 	except (CloudflareError, FrappeCloudError) as error:
-		frappe.logger("rarebooks_control.registry").info(
-			f"Registry: the domain cleanup of {site} waits: {error}"
-		)
+		registry_logger().info(f"Registry: the domain cleanup of {site} waits: {error}")
 		dns_gone = cloud_gone = False
 
 	row = frappe.get_doc(SITE, site, for_update=True)

@@ -198,6 +198,19 @@ class TestRegister(RegistryTestCase):
 		self.queue_push.assert_not_called()
 
 
+class TestRegistryLog(UnitTestCase):
+	def test_a_waiting_domain_step_line_passes_frappes_default_log_level(self):
+		# covers: 0012 AC-5 (a step that waits is logged once). Frappe sets its loggers to ERROR in production,
+		# which dropped this INFO line, so a 21 minute wait after a sign up left an empty registry log. No
+		# assertLogs here, since it lowers the level itself and hides the bug.
+		import logging
+
+		with patch.object(frappe, "log_level", None):
+			frappe.loggers.pop("rarebooks_control.registry", None)
+			logger = registry.registry_logger()
+		self.assertTrue(logger.isEnabledFor(logging.INFO))
+
+
 class TestRetryConfig(RegistryTestCase):
 	def test_on_an_active_site_it_sends_both_keys_and_goes_pending_until_the_next_ping(self):
 		# covers: 0011 AC-4
