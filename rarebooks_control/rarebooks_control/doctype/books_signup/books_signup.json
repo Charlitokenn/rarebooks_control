@@ -66,17 +66,17 @@
    "fieldname": "email_key",
    "fieldtype": "Data",
    "label": "Email Key",
+   "mandatory_depends_on": "eval:doc.status!=='Released'",
    "read_only": 1,
-   "unique": 1,
-   "mandatory_depends_on": "eval:doc.status!=='Released'"
+   "unique": 1
   },
   {
    "fieldname": "clerk_user_id",
    "fieldtype": "Data",
    "label": "Clerk User ID",
+   "mandatory_depends_on": "eval:doc.status!=='Released'",
    "read_only": 1,
-   "unique": 1,
-   "mandatory_depends_on": "eval:doc.status!=='Released'"
+   "unique": 1
   },
   {
    "fieldname": "first_name",
@@ -108,9 +108,9 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Subdomain",
+   "mandatory_depends_on": "eval:doc.status!=='Released'",
    "read_only": 1,
-   "unique": 1,
-   "mandatory_depends_on": "eval:doc.status!=='Released'"
+   "unique": 1
   },
   {
    "fieldname": "time_zone",
@@ -320,10 +320,10 @@
    "description": "Campaign source. Kept when the row is anonymized.",
    "fieldname": "utm_source",
    "fieldtype": "Data",
+   "in_standard_filter": 1,
    "label": "UTM Source",
    "length": 100,
-   "read_only": 1,
-   "in_standard_filter": 1
+   "read_only": 1
   },
   {
    "description": "Campaign source. Kept when the row is anonymized.",
@@ -337,10 +337,10 @@
    "description": "Campaign source. Kept when the row is anonymized.",
    "fieldname": "utm_campaign",
    "fieldtype": "Data",
+   "in_standard_filter": 1,
    "label": "UTM Campaign",
    "length": 100,
-   "read_only": 1,
-   "in_standard_filter": 1
+   "read_only": 1
   },
   {
    "fieldname": "column_break_source",
