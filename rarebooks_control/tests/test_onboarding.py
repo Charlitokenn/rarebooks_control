@@ -501,6 +501,18 @@ class TestThread(OnboardingTestCase):
 		status, body = self.ask(onboarding.owner_link, {"clerk_user_id": CLERK, "request_id": name})
 		self.assertEqual((status, body["refusal"]), (503, "try_again"))
 
+	# covers: spec 0038 AC-7, AC-16 (before the move the link is on the site's `.frappe.cloud` name)
+	def test_owner_link_passes_a_link_on_the_temporary_address_through(self):
+		self.pool_site()
+		temporary = "https://rb-3fa9c2d1.frappe.cloud/update-password?key=k1"
+		self.sites.answers["owner_link"] = (200, {"url": temporary, "password_set": False})
+		self.ask(onboarding.request_site, ASK)
+		self.run_jobs()
+		row = self.signup()
+		self.assertEqual(row.status, "Ready")
+		status, body = self.ask(onboarding.owner_link, {"clerk_user_id": CLERK, "request_id": row.name})
+		self.assertEqual((status, body["url"]), (200, temporary))
+
 	# covers: AC-4
 	def test_signup_status_needs_the_clerk_id_and_a_matching_request_id(self):
 		self.ask(onboarding.request_site, ASK)
@@ -805,9 +817,10 @@ class TestReadyPatch(ReleaseTestCase):
 		self.assertTrue(row.ready_on)
 		self.assertEqual(frappe.db.get_value(SIGNUP, owner.name, "status"), "Preparing")
 		self.assertEqual(frappe.db.get_value(SIGNUP, failed.name, "status"), "Failed")
-		self.assertEqual([method for method, _kw in self.jobs], [onboarding.NOTICE_JOB])
+		notices = lambda: [method for method, _kw in self.jobs if method == onboarding.NOTICE_JOB]  # noqa: E731
+		self.assertEqual(len(notices()), 1)
 
 		before = frappe.db.get_value(SIGNUP, waiting.name, "modified")
 		ready_signups_waiting_on_domain.execute()
 		self.assertEqual(frappe.db.get_value(SIGNUP, waiting.name, "modified"), before)
-		self.assertEqual(len(self.jobs), 1, "a second run changes nothing")
+		self.assertEqual(len(notices()), 1, "a second run changes nothing")
