@@ -263,14 +263,18 @@ class TestRequestSite(OnboardingTestCase):
 
 
 class TestThread(OnboardingTestCase):
-	# covers: AC-4, AC-11, AC-12, AC-13, AC-14
-	def test_one_sign_up_claims_a_pool_site_and_is_ready_at_its_address(self):
+	# covers: AC-4, AC-11, AC-12, AC-13, AC-14, spec 0038 AC-1, AC-2
+	def test_one_sign_up_claims_a_pool_site_and_is_ready_once_its_owner_exists(self):
 		self.pool_site()
 		self.ask(onboarding.request_site, ASK)
 		self.run_jobs()
 
+		# spec 0038 AC-1: Ready in the Owner step's transaction, before the address is set up
 		row = self.signup()
-		self.assertEqual((row.status, row.step, row.hosted_site), ("Preparing", "Domain", POOL))
+		self.assertEqual((row.status, row.step, row.hosted_site), ("Ready", "Domain", POOL))
+		self.assertTrue(row.ready_on)
+		self.assertEqual(row.notify_status, "Ready")
+		self.assertNotEqual(frappe.db.get_value(SITE, POOL, "domain_status"), "Active")
 		site = frappe.get_doc(SITE, POOL)
 		self.assertEqual(
 			(site.pool_status, site.owner_email, site.company_name, site.subdomain),
@@ -290,17 +294,17 @@ class TestThread(OnboardingTestCase):
 				"time_zone": "Africa/Dar_es_Salaam",
 			},
 		)
+		# spec 0038 AC-2: a bare host name, no scheme
+		self.assertEqual(claim_body["planned_host"], "acme.rarebooks.cc")
 		status, body = self.ask(onboarding.signup_status, {"clerk_user_id": CLERK})
-		self.assertEqual((body["status"], body["step"]), ("Preparing", "Domain"))
+		self.assertEqual((body["status"], body["step"]), ("Ready", "Domain"))
 		# spec 0023 AC-8: the address is returned while the site is built
 		self.assertEqual(body["address"], "https://acme.rarebooks.cc")
 
 		self.walk_domain()
 		row = self.signup()
 		self.assertEqual(row.status, "Ready")
-		self.assertTrue(row.ready_on)
 		self.assertEqual(frappe.db.get_value(SITE, POOL, "domain_status"), "Active")
-		self.assertEqual(row.notify_status, "Ready")
 
 		self.run_jobs()
 		self.assertEqual(len(self.marketing.notices), 1)
@@ -435,23 +439,24 @@ class TestThread(OnboardingTestCase):
 		self.assertNotIn("address", body)
 		self.assertNotIn("failed_reason", body)
 
-	# covers: AC-17 (one email, not two, when the domain of a claimed site fails)
-	def test_a_failed_domain_fails_the_request_with_one_email(self):
+	# covers: spec 0038 AC-3, AC-4 (a domain failure after Ready is spec 0012's one email and Retry domain)
+	def test_a_failed_domain_leaves_the_request_ready_with_one_email_and_no_discard(self):
 		self.pool_site()
 		self.ask(onboarding.request_site, ASK)
 		self.dns.add("acme.rarebooks.cc", "A", "203.0.113.9")
 		self.run_jobs()
 		self.assertEqual(frappe.db.get_value(SITE, POOL, "domain_status"), "Failed")
-		self.assertEqual(self.signup().status, "Failed")
+		row = self.signup()
+		self.assertEqual((row.status, row.failed_reason or None), ("Ready", None))
 		self.assertEqual(self.send_ops.call_count, 1)
+		self.assertIsNone(frappe.db.get_value(onboarding.CASE, {"site": POOL, "kind": "Discard"}))
+		self.assertEqual([notice["status"] for notice in self.marketing.notices], ["Ready"])
 
 	# covers: AC-13
 	def test_a_notice_is_sent_again_until_a_verified_200_then_alerts_once_after_24_hours(self):
 		self.pool_site()
 		self.ask(onboarding.request_site, ASK)
-		self.run_jobs()
 		self.marketing.status = 503
-		self.walk_domain()
 		self.run_jobs()
 		onboarding.sweep()
 		self.assertEqual(self.signup().notified_status or None, None)
@@ -475,13 +480,19 @@ class TestThread(OnboardingTestCase):
 	# covers: AC-14
 	def test_owner_link_needs_both_ids_and_a_ready_request(self):
 		self.pool_site()
+		self.sites.answers["claim_site"] = (503, {"status": "busy"})
 		self.ask(onboarding.request_site, ASK)
 		self.run_jobs()
 		name = self.signup().name
 		self.assertEqual(
 			self.ask(onboarding.owner_link, {"clerk_user_id": CLERK, "request_id": name})[0], 404
 		)
-		self.walk_domain()
+		# spec 0038 AC-1: Ready, and so a link, as soon as the owner step passes, before the domain steps
+		self.sites.answers["claim_site"] = (200, {"status": "claimed"})
+		onboarding.run_owner_step(name)
+		self.assertEqual(
+			self.ask(onboarding.owner_link, {"clerk_user_id": CLERK, "request_id": name})[0], 200
+		)
 		self.assertEqual(
 			self.ask(onboarding.owner_link, {"clerk_user_id": "user_other", "request_id": name})[0], 404
 		)
@@ -703,6 +714,22 @@ class TestReleaseRefusals(ReleaseTestCase):
 		finally:
 			frappe.set_user("Administrator")
 
+	# covers: spec 0038 AC-5a (a new sign up could take the label while its DNS record is being made)
+	def test_a_ready_request_is_not_released_while_its_address_is_being_set_up(self):
+		self.pool_site()
+		self.ask(onboarding.request_site, ASK)
+		self.run_jobs()
+		row = self.signup()
+		self.assertEqual((row.status, frappe.db.get_value(SITE, POOL, "domain_status")), ("Ready", "Working"))
+		self.assertIn("still being set up", self.refused(row.name))
+		frappe.db.set_value(SITE, POOL, "domain_status", None)
+		frappe.db.commit()
+		self.assertIn("still being set up", self.refused(row.name))
+
+		frappe.db.set_value(SITE, POOL, "domain_status", "Failed")
+		frappe.db.commit()
+		self.assertEqual(self.release(row.name), {"status": "Released"})
+
 	# covers: AC-2
 	def test_only_a_billing_manager_releases(self):
 		row = self.make_signup("user_one", "one@example.com", "one")
@@ -730,11 +757,11 @@ class TestReleasedIsFinal(ReleaseTestCase):
 		onboarding.sweep()
 		self.assertEqual([method for method, _kw in self.jobs if method != onboarding.NOTICE_JOB], [])
 		self.assertIn("Only a Failed", self._retry(row.name))
-		onboarding.mark_ready(POOL)
-		onboarding.fail_signup_of_site(POOL, ["the old site's domain failed"])
+		onboarding.mark_ready(frappe.get_doc(SIGNUP, row.name, for_update=True))
+		registry._fail_domain(frappe.get_doc(SITE, POOL, for_update=True), ["the old site's domain failed"])
 		frappe.db.commit()
 		self.assertEqual(frappe.db.get_value(SIGNUP, row.name, ["status", "modified"]), before)
-		self.assertEqual(self.send_ops.call_count, 0)
+		self.assertEqual(self.send_ops.call_count, 1, "spec 0012's own domain email only")
 		self.assertIsNone(frappe.db.get_value(onboarding.CASE, {"site": POOL, "kind": "Discard"}))
 
 		# Nothing holds the Clerk user any more: both reads answer a signed 404.
@@ -756,3 +783,31 @@ class TestReleasedIsFinal(ReleaseTestCase):
 			frappe.set_user("Administrator")
 			frappe.db.rollback()
 			frappe.clear_messages()
+
+
+class TestReadyPatch(ReleaseTestCase):
+	# covers: spec 0038 AC-5 (requests waiting on their domain turn Ready once, with their notice)
+	def test_requests_waiting_on_their_domain_become_ready_once(self):
+		from rarebooks_control.patches.v0_1 import ready_signups_waiting_on_domain
+
+		self.pool_site()
+		waiting = self.make_signup(
+			"user_waiting", "waiting@example.com", "waiting", "Preparing", step="Domain", hosted_site=POOL
+		)
+		owner = self.make_signup("user_owner", "owner@example.com", "owner", "Preparing", step="Owner")
+		failed = self.make_signup("user_failed", "failed@example.com", "failed", "Failed", step="Domain")
+		frappe.db.commit()
+		self.jobs.clear()
+
+		ready_signups_waiting_on_domain.execute()
+		row = frappe.get_doc(SIGNUP, waiting.name)
+		self.assertEqual((row.status, row.notify_status), ("Ready", "Ready"))
+		self.assertTrue(row.ready_on)
+		self.assertEqual(frappe.db.get_value(SIGNUP, owner.name, "status"), "Preparing")
+		self.assertEqual(frappe.db.get_value(SIGNUP, failed.name, "status"), "Failed")
+		self.assertEqual([method for method, _kw in self.jobs], [onboarding.NOTICE_JOB])
+
+		before = frappe.db.get_value(SIGNUP, waiting.name, "modified")
+		ready_signups_waiting_on_domain.execute()
+		self.assertEqual(frappe.db.get_value(SIGNUP, waiting.name, "modified"), before)
+		self.assertEqual(len(self.jobs), 1, "a second run changes nothing")

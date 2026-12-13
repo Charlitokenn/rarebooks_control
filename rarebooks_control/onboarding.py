@@ -6,8 +6,9 @@ spec 0008 AC-5), and every answer, a 401 included, goes back through `signed_res
 
 A sign up becomes a Books Signup in status Queued. The claim job takes the oldest Ready pool site under a row
 lock with SKIP LOCKED, names its owner through the Books site's `claim_site` (the Owner step), and leaves the
-rest to spec 0012's five domain steps. The Primary step's transaction sets the request Ready (`mark_ready`),
-and a signed notice tells the Worker, which emails the visitor. A request that fails (AC-17) alerts you once and
+rest to spec 0012's five domain steps. The Owner step's transaction sets the request Ready (`mark_ready`, spec
+0038 AC-1), so the owner works on the site's `.frappe.cloud` address until the domain steps make its subdomain
+primary, and a signed notice tells the Worker, which emails the visitor. A request that fails (AC-17) alerts you once and
 its claimed site is discarded (the sweep opens the Discard case again when it was refused or later Cancelled);
 only you can send it round again (`retry_signup`, AC-18). No network call is made with a row locked
 (spec 0007 lock hardening): each step reads, commits, calls, then locks again and checks nothing changed.
@@ -487,8 +488,8 @@ def request_pool_build():
 
 
 def run_owner_step(signup: str):
-	"""Name the owner on the claimed site (AC-12). A verified `claimed` moves the request to Domain; a failure
-	counts one try, and the sixth fails the request."""
+	"""Name the owner on the claimed site (AC-12). A verified `claimed` moves the request to Domain and makes it
+	Ready in the same transaction (spec 0038 AC-1); a failure counts one try, and the sixth fails the request."""
 	row = frappe.get_doc(SIGNUP, signup)
 	if not (row.status == "Preparing" and row.step == "Owner" and row.hosted_site):
 		return
@@ -498,6 +499,8 @@ def run_owner_step(signup: str):
 		"last_name": row.last_name or "",
 		"company_name": row.company_name,
 		"time_zone": row.time_zone,
+		# The address the domain steps will make primary, for the site's temporary address banner (spec 0038 AC-2).
+		"planned_host": cloudflare.full_domain(row.subdomain),
 	}
 	reason = None
 	try:
@@ -512,8 +515,9 @@ def run_owner_step(signup: str):
 		return
 	if reason is None:
 		row.step = "Domain"
-		row.save(ignore_permissions=True)
-		# The visitor waits on the domain steps: walk them now, not one per 5 minute run (AC-13).
+		mark_ready(row)
+		# The owner works on the temporary address until the domain steps finish: walk them now, not one per
+		# 5 minute run, so the move comes sooner (AC-13, spec 0038 AC-1).
 		registry.queue_hurry(row.hosted_site)
 	else:
 		row.attempts = (row.attempts or 0) + 1
@@ -531,27 +535,20 @@ def run_owner_step(signup: str):
 # Ready and Failed, and the notice to the Worker (AC-13, AC-17)
 
 
-def mark_ready(site: str):
-	"""Called only in the Primary step's transaction for a Claimed site (AC-13): the request is Ready in the
-	same commit that makes its address primary."""
-	name = frappe.db.get_value(SIGNUP, {"hosted_site": site}, "name", for_update=True)
-	if not name:
-		return
-	row = frappe.get_doc(SIGNUP, name)
+def mark_ready(row):
+	"""The request is Ready once its owner exists (spec 0038 AC-1): `ready_on`, the Ready notice and `site_ready`.
+
+	The caller holds the row lock and has set step Domain; the row is saved, not committed. The domain steps go on
+	as the site's own work, and a domain failure after this never fails the request (spec 0038 AC-3). The rollout
+	patch uses this too, for requests that were waiting on their domain (AC-5).
+	"""
 	if row.status != "Preparing":
 		return
 	row.status = "Ready"
 	row.ready_on = utc_now()
 	_start_notice(row, "Ready")
 	row.save(ignore_permissions=True)
-	analytics.queue_event("site_ready", site=site, moment=row.ready_on)
-
-
-def fail_signup_of_site(site: str, lines: list[str]):
-	"""The claimed site's domain failed (AC-17): its request fails, with this one email instead of spec 0012's."""
-	name = frappe.db.get_value(SIGNUP, {"hosted_site": site}, "name", for_update=True)
-	if name:
-		fail_signup(frappe.get_doc(SIGNUP, name), lines, "domain")
+	analytics.queue_event("site_ready", site=row.hosted_site, moment=row.ready_on)
 
 
 def fail_signup(row, lines: list[str], kind: str):
@@ -759,6 +756,14 @@ def _release_refusal(row) -> str | None:
 	# A Failed request waits for its old site's Discard, as Retry does (spec 0014 AC-18).
 	if row.status == "Failed" and row.hosted_site:
 		return _cleanup_pending(row.hosted_site)
+	# A Ready request's address may still be in the making; a new sign up could take its label while the DNS
+	# record is being made (spec 0038 AC-5a).
+	if row.status == "Ready" and row.hosted_site:
+		domain_status = frappe.db.get_value(SITE, row.hosted_site, "domain_status")
+		if domain_status in (None, "", registry.WORKING):
+			return _(
+				"The address of site {0} is still being set up. Release it once its domain is Active or Failed."
+			).format(row.hosted_site)
 	return None
 
 

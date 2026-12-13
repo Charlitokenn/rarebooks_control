@@ -304,9 +304,9 @@ class TestCallSites(AnalyticsTestCase):
 	# covers: AC-14, AC-16, AC-17
 	def test_site_ready_once_with_the_marketing_id(self):
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		self.signup(hosted_site=row.name, posthog_distinct_id=MARKETING_ID)
-		onboarding.mark_ready(row.name)
-		onboarding.mark_ready(row.name)
+		signup = self.signup(hosted_site=row.name, posthog_distinct_id=MARKETING_ID)
+		onboarding.mark_ready(signup)
+		onboarding.mark_ready(signup)
 		batch = self.only("site_ready")
 		self.assertEqual(batch[0]["distinct_id"], MARKETING_ID)
 		self.assertEqual(batch[1]["distinct_id"], MARKETING_ID)
@@ -358,19 +358,6 @@ class TestMoreCallSites(AnalyticsTestCase):
 		# No site yet: no group, and the sign up's own id.
 		self.assertEqual(len(batch), 1)
 		self.assertEqual(batch[0]["distinct_id"], f"signup:{signup.name}")
-
-	# covers: AC-14 (signup_failed reason_kind from each caller)
-	def test_a_failed_domain_fails_its_signup_as_domain(self):
-		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		self.signup(hosted_site=row.name)
-		with (
-			patch("rarebooks_control.removal.open_discard"),
-			patch("rarebooks_control.removal_mail.ops_alert"),
-		):
-			onboarding.fail_signup_of_site(row.name, ["The DNS record for Asha Hardware failed"])
-		batch = self.only("signup_failed")
-		self.assertEqual(batch[0]["properties"]["reason_kind"], "domain")
-		self.assertNotIn("DNS record", json.dumps(batch))
 
 	# covers: AC-14 (checkout_started, PayPal path)
 	def test_a_paypal_checkout_starts_with_its_monthly_plan(self):

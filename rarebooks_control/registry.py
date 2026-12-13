@@ -566,11 +566,6 @@ def move_domain(site: str):
 			row.domain_status = DOMAIN_ACTIVE
 			row.domain_step = None
 			row.domain_step_started_on = None
-			if row.pool_status == "Claimed":
-				# Spec 0014 AC-13: the sign up is Ready in this same transaction.
-				from rarebooks_control import onboarding
-
-				onboarding.mark_ready(row.name)
 		else:
 			row.domain_step = DOMAIN_STEPS[DOMAIN_STEPS.index(step) + 1]
 			row.domain_step_started_on = utc_now()
@@ -607,15 +602,9 @@ def _owner_ready(row) -> bool:
 
 def _fail_domain(row, lines: list[str]):
 	row.domain_status = DOMAIN_FAILED
+	# A Claimed site's sign up is Ready already and stays Ready: this email and Retry domain are all, and the owner
+	# keeps working on the `.frappe.cloud` address (spec 0038 AC-3, AC-4).
 	row.save(ignore_permissions=True)
-	if row.pool_status == "Claimed":
-		# Spec 0014 AC-17: the sign up fails instead, with its own single email, not this one too.
-		from rarebooks_control import onboarding
-
-		onboarding.fail_signup_of_site(
-			row.name, [_("The {0} step of its domain failed.").format(_(row.domain_step)), *lines]
-		)
-		return
 	if removal_mail._first_alert(f"domain:{row.name}:{row.domain_step}:{row.domain_step_started_on}"):
 		removal_mail.ops_alert(
 			_("The {0} step of the domain of {1} failed").format(_(row.domain_step), row.name),
