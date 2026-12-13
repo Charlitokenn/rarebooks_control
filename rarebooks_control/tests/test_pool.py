@@ -349,7 +349,10 @@ class TestDiscard(PoolTestCase):
 class TestFailedSignup(PoolTestCase):
 	# covers: AC-17, AC-18, AC-19, AC-21
 	def claimed(self):
+		"""A claimed site whose Owner step keeps failing, so its request stays Preparing: since spec 0038 AC-1 a
+		passing Owner step makes it Ready at once, and only the Owner step or the 2 hour rule fails it (AC-3)."""
 		self.pool_site()
+		self.sites.answers["claim_site"] = (503, {"status": "busy"})
 		self.ask(onboarding.request_site, ASK)
 		self.run_jobs()
 		return self.signup()
@@ -432,15 +435,19 @@ class TestFailedSignup(PoolTestCase):
 		finally:
 			frappe.set_user("Administrator")
 
-	def test_a_failed_domain_discards_the_claimed_site_too(self):
+	# covers: spec 0038 AC-3 (a failed domain no longer fails the sign up or discards its site)
+	def test_a_failed_domain_leaves_the_sign_up_and_its_site_alone(self):
 		row = self.claimed()
-		frappe.db.set_value(SIGNUP, row.name, "status", "Preparing")
+		self.sites.answers["claim_site"] = (200, {"status": "claimed"})
+		onboarding.run_owner_step(row.name)
+		self.assertEqual(self.signup().status, "Ready")
 		hosted = frappe.get_doc(SITE, POOL, for_update=True)
 		hosted.domain_step = "DNS"
 		registry._fail_domain(hosted, ["test"])
 		frappe.db.commit()
-		self.assertEqual(self.signup().status, "Failed")
-		self.assertEqual(self.discard_case(POOL).kind, "Discard")
+		self.assertEqual(self.signup().status, "Ready")
+		self.assertEqual(frappe.db.get_value(SITE, POOL, "domain_status"), "Failed")
+		self.assertIsNone(self.discard_case(POOL))
 
 
 class TestDiscardOverTrialCase(PoolTestCase):
@@ -451,7 +458,10 @@ class TestDiscardOverTrialCase(PoolTestCase):
 		frappe.cache.delete_keys("signup-discard-refused:")
 
 	def claimed(self):
+		"""A claimed site whose Owner step keeps failing, so its request stays Preparing: since spec 0038 AC-1 a
+		passing Owner step makes it Ready at once, and only the Owner step or the 2 hour rule fails it (AC-3)."""
 		self.pool_site()
+		self.sites.answers["claim_site"] = (503, {"status": "busy"})
 		self.ask(onboarding.request_site, ASK)
 		self.run_jobs()
 		return self.signup()
@@ -576,12 +586,14 @@ class TestDiscardOverTrialCase(PoolTestCase):
 
 		frappe.db.set_single_value(removal.SETTINGS, "mode", "live")
 		frappe.db.commit()
-		self.claimed()
+		row = self.claimed()
 		self.sites.reports[POOL] = status(POOL, removal_in=4)
 		removal.run_site(POOL)
 		self.assertEqual(frappe.db.count(CASE, {"site": POOL}), 0)
 
-		self.walk_domain()
+		# Spec 0038 AC-4: Ready once the owner exists, before its domain is set up.
+		self.sites.answers["claim_site"] = (200, {"status": "claimed"})
+		onboarding.run_owner_step(row.name)
 		self.assertEqual(self.signup().status, "Ready")
 		removal.run_site(POOL)
 		self.assertEqual(

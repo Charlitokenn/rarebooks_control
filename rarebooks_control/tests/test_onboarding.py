@@ -379,7 +379,9 @@ class TestThread(OnboardingTestCase):
 		self.pool_site()
 		onboarding.sweep()
 		self.run_jobs()
-		self.assertEqual(self.signup().status, "Preparing")
+		self.assertEqual(
+			self.signup().status, "Ready", "claimed, and Ready once its owner exists (spec 0038)"
+		)
 
 	# covers: AC-11
 	def test_two_requests_and_one_ready_site_one_wins_the_other_stays_queued(self):
@@ -391,7 +393,7 @@ class TestThread(OnboardingTestCase):
 		)
 		self.run_jobs()
 		statuses = sorted(frappe.get_all(SIGNUP, pluck="status"))
-		self.assertEqual(statuses, ["Preparing", "Queued"])
+		self.assertEqual(statuses, ["Queued", "Ready"])
 
 	# covers: AC-11
 	def test_the_oldest_ready_site_is_claimed_and_building_or_claimed_sites_never(self):
