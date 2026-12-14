@@ -41,6 +41,7 @@ class MarketingSite:
 		self.status = status
 		self.notices: list[dict] = []
 		self.down = False
+		self.challenge = False
 
 	def __call__(self, url, data, headers, timeout):
 		import requests
@@ -48,6 +49,11 @@ class MarketingSite:
 		assert url == NOTIFY_URL
 		if self.down:
 			raise requests.ConnectionError("down")
+		if self.challenge:
+			# Cloudflare Bot Fight Mode answers before the Worker runs: unsigned, with `cf-mitigated`.
+			response = SiteResponse(403, {}, None)
+			response.headers["cf-mitigated"] = "challenge"
+			return response
 		assert is_valid_signature(data, headers.get(SIGNATURE_HEADER), MARKETING)
 		body = json.loads(data)
 		self.notices.append(body)
@@ -478,6 +484,46 @@ class TestThread(OnboardingTestCase):
 		self.assertEqual(self.signup().notified_status, "Ready")
 		onboarding.sweep()
 		self.assertEqual(len(self.marketing.notices), 3)
+
+	# covers: AC-13 (a challenged notice is named in the alert, and Send notice again starts it once more)
+	def test_a_challenged_notice_is_named_in_the_alert_and_can_be_sent_again(self):
+		self.pool_site()
+		self.ask(onboarding.request_site, ASK)
+		self.marketing.challenge = True
+		self.run_jobs()
+		name = self.signup().name
+		frappe.db.set_value(SIGNUP, name, "notify_started_on", utc_now() - timedelta(hours=25))
+		frappe.db.commit()
+		onboarding.sweep()
+		self.assertEqual(self.send_ops.call_count, 1)
+		self.assertIn("Cloudflare challenge", str(self.send_ops.call_args))
+		self.assertEqual(self.marketing.notices, [])
+
+		self.assertIn("Billing Manager", self._resend(name, user=REMOVAL_MANAGER))
+		self.marketing.challenge = False
+		frappe.set_user(BILLING_MANAGER)
+		try:
+			self.assertEqual(onboarding.resend_notice(name)["notify_status"], "Ready")
+		finally:
+			frappe.set_user("Administrator")
+		frappe.db.commit()
+		self.assertIsNone(self.signup(name).notify_alerted_on)
+		self.run_jobs()
+		self.assertEqual(self.signup(name).notified_status, "Ready")
+		self.assertEqual([notice["status"] for notice in self.marketing.notices], ["Ready"])
+		self.assertIn("already took", self._resend(name))
+		self.assertEqual(len(self.marketing.notices), 1, "a taken notice is never sent twice")
+
+	def _resend(self, name: str, user: str = BILLING_MANAGER) -> str:
+		frappe.set_user(user)
+		try:
+			with self.assertRaises((frappe.ValidationError, frappe.PermissionError)) as caught:
+				onboarding.resend_notice(name)
+			return str(caught.exception)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.rollback()
+			frappe.clear_messages()
 
 	# covers: AC-14
 	def test_owner_link_needs_both_ids_and_a_ready_request(self):

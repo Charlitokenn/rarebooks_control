@@ -5,6 +5,7 @@
 // address cleaned up, and checks the Billing Manager role again.
 // Spec 0016 AC-1: Release sign up on a Ready or Failed one, so the person can sign up again. The server checks
 // the role, the status and the old site again; the dialog only explains and asks for the reason.
+// Send notice again on a Ready or Failed one whose notice the marketing site never took: a fresh 24 hours of tries.
 const REASON_MAX = 280;
 
 frappe.ui.form.on("Books Signup", {
@@ -21,8 +22,33 @@ frappe.ui.form.on("Books Signup", {
 		if (["Ready", "Failed"].includes(frm.doc.status)) {
 			frm.add_custom_button(__("Release sign up"), () => release_signup(frm));
 		}
+		if (
+			["Ready", "Failed"].includes(frm.doc.status) &&
+			frm.doc.notify_status === frm.doc.status &&
+			frm.doc.notified_status !== frm.doc.notify_status
+		) {
+			frm.add_custom_button(__("Send notice again"), () => resend_notice(frm));
+		}
 	},
 });
+
+function resend_notice(frm) {
+	frappe.confirm(
+		__("Send the {0} notice of {1} to the marketing site again? It emails {2} once the site takes it.", [
+			frm.doc.notify_status,
+			frm.doc.name,
+			frappe.utils.escape_html(frm.doc.email || ""),
+		]),
+		() =>
+			frappe
+				.call({
+					method: "rarebooks_control.onboarding.resend_notice",
+					args: { signup: frm.doc.name },
+					freeze: true,
+				})
+				.then(() => frm.reload_doc())
+	);
+}
 
 function retry_signup(frm) {
 	frappe.confirm(__("Send sign up {0} round again with the subdomain {1}?", [frm.doc.name, frm.doc.subdomain]), () =>
