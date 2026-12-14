@@ -614,9 +614,29 @@ def retry_notice(signup: str):
 			),
 			[
 				_("It was first sent {0} UTC and retried for 24 hours.").format(row.notify_started_on),
+				_("The last answer: {0}").format(
+					frappe.cache.get_value(_last_answer_key(signup)) or _("none")
+				),
 				_("The visitor may not have had their email. Check the marketing site and its notify URL."),
+				_("Once it is fixed, open the Books Signup and use Send notice again."),
 			],
 		)
+
+
+def _last_answer_key(signup: str) -> str:
+	return f"signup-notice-answer:{signup}"
+
+
+def _note_answer(signup: str, answer: str):
+	"""Keeps the last refusal for the 24 hour alert, so it says what the marketing site answered."""
+	frappe.cache.set_value(_last_answer_key(signup), answer, expires_in_sec=2 * DAY_SECONDS)
+
+
+def _describe(response) -> str:
+	"""A Cloudflare challenge (Bot Fight Mode, a WAF rule) never reaches the Worker: name it as such."""
+	if (response.headers.get("cf-mitigated") or "").lower() == "challenge":
+		return _("HTTP {0}, a Cloudflare challenge before the Worker").format(response.status_code)
+	return _("HTTP {0}").format(response.status_code)
 
 
 def send_notice(signup: str) -> bool:
@@ -649,11 +669,14 @@ def send_notice(signup: str) -> bool:
 			headers={"Content-Type": "application/json", SIGNATURE_HEADER: sign(body, secret)},
 			timeout=NOTICE_TIMEOUT_SECONDS,
 		)
-	except (requests.RequestException, ValueError):
+	except (requests.RequestException, ValueError) as error:
+		_note_answer(signup, _("no answer ({0})").format(type(error).__name__))
 		return False
-	if response.status_code != 200 or not is_valid_signature(
-		response.content, response.headers.get(SIGNATURE_HEADER), secret
-	):
+	if response.status_code != 200:
+		_note_answer(signup, _describe(response))
+		return False
+	if not is_valid_signature(response.content, response.headers.get(SIGNATURE_HEADER), secret):
+		_note_answer(signup, _("HTTP 200 without a valid marketing signature"))
 		return False
 	try:
 		data = json.loads(response.content)
@@ -667,6 +690,24 @@ def send_notice(signup: str) -> bool:
 		locked.save(ignore_permissions=True)
 	frappe.db.commit()
 	return True
+
+
+@frappe.whitelist(methods=["POST"])
+def resend_notice(signup: str) -> dict:
+	"""Start an undelivered Ready or Failed notice again, with a fresh 24 hour window, once whatever stopped it
+	is fixed. Only you can, and only for a notice the marketing site never took, so nobody is emailed twice."""
+	frappe.only_for(BILLING_MANAGER)
+	if not isinstance(signup, str) or not frappe.db.exists(SIGNUP, signup):
+		frappe.throw(_("No sign up {0}.").format(signup), frappe.DoesNotExistError)
+	row = frappe.get_doc(SIGNUP, signup, for_update=True)
+	if row.status not in RELEASABLE or row.notify_status != row.status:
+		frappe.throw(_("Only a Ready or Failed sign up with its notice started can send it again."))
+	if row.notified_status == row.notify_status:
+		frappe.throw(_("The marketing site already took this notice."))
+	frappe.cache.delete_value(_last_answer_key(signup))
+	_start_notice(row, row.status)
+	row.save(ignore_permissions=True)
+	return {"signup": row.name, "notify_status": row.notify_status}
 
 
 # Retry (AC-18)
