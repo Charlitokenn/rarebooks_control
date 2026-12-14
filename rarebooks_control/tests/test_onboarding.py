@@ -499,7 +499,14 @@ class TestThread(OnboardingTestCase):
 		self.assertIn("Cloudflare challenge", str(self.send_ops.call_args))
 		self.assertEqual(self.marketing.notices, [])
 
-		self.assertIn("Billing Manager", self._resend(name, user=REMOVAL_MANAGER))
+		frappe.set_user(REMOVAL_MANAGER)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				onboarding.resend_notice(name)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.rollback()
+			frappe.clear_messages()
 		self.marketing.challenge = False
 		frappe.set_user(BILLING_MANAGER)
 		try:
@@ -514,10 +521,10 @@ class TestThread(OnboardingTestCase):
 		self.assertIn("already took", self._resend(name))
 		self.assertEqual(len(self.marketing.notices), 1, "a taken notice is never sent twice")
 
-	def _resend(self, name: str, user: str = BILLING_MANAGER) -> str:
-		frappe.set_user(user)
+	def _resend(self, name: str) -> str:
+		frappe.set_user(BILLING_MANAGER)
 		try:
-			with self.assertRaises((frappe.ValidationError, frappe.PermissionError)) as caught:
+			with self.assertRaises(frappe.ValidationError) as caught:
 				onboarding.resend_notice(name)
 			return str(caught.exception)
 		finally:
