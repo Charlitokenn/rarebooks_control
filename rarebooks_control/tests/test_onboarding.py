@@ -316,12 +316,13 @@ class TestThread(OnboardingTestCase):
 		self.assertEqual(len(self.marketing.notices), 1)
 		notice = self.marketing.notices[0]
 		self.assertEqual(
-			{key: notice[key] for key in ("request_id", "status", "email", "first_name")},
+			{key: notice[key] for key in ("request_id", "status", "email", "first_name", "address")},
 			{
 				"request_id": row.name,
 				"status": "Ready",
 				"email": "Asha.Mrema@Gmail.com",
 				"first_name": "Asha",
+				"address": "https://acme.rarebooks.cc",
 			},
 		)
 		self.assertEqual(self.signup().notified_status, "Ready")
@@ -440,6 +441,7 @@ class TestThread(OnboardingTestCase):
 		self.assertIn("owner step failed", row.failed_reason)
 		self.assertEqual(self.send_ops.call_count, 1)
 		self.assertEqual([notice["status"] for notice in self.marketing.notices], ["Failed"])
+		self.assertNotIn("address", self.marketing.notices[0])
 
 		# spec 0023 AC-7, AC-8: a Failed request keeps the step it stopped at and never carries the address
 		status, body = self.ask(onboarding.signup_status, {"clerk_user_id": CLERK, "request_id": row.name})

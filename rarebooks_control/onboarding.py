@@ -643,7 +643,10 @@ def send_notice(signup: str) -> bool:
 	"""POST the signed notice to `marketing_notify_url` (AC-6, AC-13). Only a 200 signed with the marketing
 	secret, echoing this `issued_at`, marks it delivered. Sent with no row lock held."""
 	row = frappe.db.get_value(
-		SIGNUP, signup, ["name", "email", "first_name", "notify_status", "notified_status"], as_dict=True
+		SIGNUP,
+		signup,
+		["name", "email", "first_name", "subdomain", "notify_status", "notified_status"],
+		as_dict=True,
 	)
 	if not row or not row.notify_status or row.notified_status == row.notify_status:
 		return False
@@ -653,15 +656,18 @@ def send_notice(signup: str) -> bool:
 		frappe.log_error("Onboarding: set the marketing notify URL and secret in Books Onboarding Settings")
 		return False
 	status, issued_at = row.notify_status, issued_now()
-	body = dumps(
-		{
-			"request_id": row.name,
-			"status": status,
-			"email": row.email,
-			"first_name": row.first_name,
-			"issued_at": issued_at,
-		}
-	)
+	notice = {
+		"request_id": row.name,
+		"status": status,
+		"email": row.email,
+		"first_name": row.first_name,
+		"issued_at": issued_at,
+	}
+	# The ready email names the shop's own address, as the welcome page does (spec 0023 AC-8). A Failed notice
+	# never carries it (AC-7).
+	if status == "Ready" and row.subdomain:
+		notice["address"] = f"https://{cloudflare.full_domain(row.subdomain)}"
+	body = dumps(notice)
 	try:
 		response = post(
 			url,
