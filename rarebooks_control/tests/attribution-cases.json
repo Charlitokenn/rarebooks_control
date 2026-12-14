@@ -1,0 +1,221 @@
+{
+ "about": "Spec 0037 AC-3: one cleaning rule for campaign tags. Keep this file byte for byte identical in rarebooks-site (tests/onboarding/attribution-cases.json) and rarebooks_control (rarebooks_control/tests/attribution-cases.json). `now` is the clock every case runs at; `attribution` inputs are the JSON text of the rb_attr cookie after one decodeURIComponent; an expected null means no tags.",
+ "now": "2026-12-12T10:00:00.000Z",
+ "tags": [
+  [
+   "flyer",
+   "flyer"
+  ],
+  [
+   "  Flyer ",
+   "flyer"
+  ],
+  [
+   "RAREBOOKS-OFFER",
+   "rarebooks-offer"
+  ],
+  [
+   "post_1.v2",
+   "post_1.v2"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "   ",
+   null
+  ],
+  [
+   "<script>",
+   null
+  ],
+  [
+   "kariakoo sinza",
+   null
+  ],
+  [
+   "\tflyer\r\n",
+   "flyer"
+  ],
+  [
+   " flyer",
+   null
+  ],
+  [
+   "﻿flyer",
+   null
+  ],
+  [
+   "Kariakoo",
+   "kariakoo"
+  ],
+  [
+   "flyer\n",
+   "flyer"
+  ],
+  [
+   "fly\ner",
+   null
+  ],
+  [
+   "ñame",
+   null
+  ],
+  [
+   "a%20b",
+   null
+  ],
+  [
+   5,
+   null
+  ],
+  [
+   null,
+   null
+  ],
+  [
+   true,
+   null
+  ],
+  [
+   [
+    "flyer"
+   ],
+   null
+  ]
+ ],
+ "attribution": [
+  [
+   "{\"utm_source\":\"flyer\",\"utm_medium\":\"print\",\"utm_campaign\":\"rarebooks-offer\",\"utm_content\":\"back\",\"utm_term\":\"kariakoo\",\"first_seen\":\"2026-12-01T08:30:00.000Z\"}",
+   {
+    "utm_source": "flyer",
+    "utm_medium": "print",
+    "utm_campaign": "rarebooks-offer",
+    "utm_content": "back",
+    "utm_term": "kariakoo",
+    "first_seen": "2026-12-01T08:30:00.000Z"
+   }
+  ],
+  [
+   "{\"utm_source\":\"Flyer\",\"utm_content\":\"<b>\",\"first_seen\":\"2026-12-12T10:00:00Z\"}",
+   {
+    "utm_source": "flyer",
+    "first_seen": "2026-12-12T10:00:00.000Z"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-12-13T10:00:00.000Z\"}",
+   {
+    "utm_source": "flyer",
+    "first_seen": "2026-12-13T10:00:00.000Z"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-12-13T10:00:00.001Z\"}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-08-14T10:00:00.000Z\"}",
+   {
+    "utm_source": "flyer",
+    "first_seen": "2026-08-14T10:00:00.000Z"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-08-14T09:59:59.999Z\"}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-12-01T08:30:00.5Z\"}",
+   {
+    "utm_source": "flyer",
+    "first_seen": "2026-12-01T08:30:00.500Z"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-12-01T08:30:00+03:00\"}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-12-01T08:30:00.000000Z\"}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-11-31T08:30:00.000Z\"}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":\"2026-12-01 08:30:00\"}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_source\":\"flyer\",\"first_seen\":1764577800000}",
+   {
+    "utm_source": "flyer"
+   }
+  ],
+  [
+   "{\"utm_term\":\"sinza\",\"gclid\":\"abc\",\"email\":\"a@b.co\"}",
+   {
+    "utm_term": "sinza"
+   }
+  ],
+  [
+   "{\"first_seen\":\"2026-12-01T08:30:00.000Z\"}",
+   null
+  ],
+  [
+   "{\"utm_source\":\"<script>\",\"utm_medium\":\"\"}",
+   null
+  ],
+  [
+   "{}",
+   null
+  ],
+  [
+   "[{\"utm_source\":\"flyer\"}]",
+   null
+  ],
+  [
+   "\"flyer\"",
+   null
+  ],
+  [
+   "null",
+   null
+  ],
+  [
+   "42",
+   null
+  ],
+  [
+   "not json",
+   null
+  ],
+  [
+   "",
+   null
+  ]
+ ]
+}

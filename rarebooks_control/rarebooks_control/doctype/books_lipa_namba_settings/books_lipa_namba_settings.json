@@ -1,0 +1,103 @@
+{
+ "actions": [],
+ "allow_bulk_edit": 1,
+ "creation": "2026-12-09 04:43:03.383032",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "image",
+  "image_hash",
+  "image_amount",
+  "column_break_details",
+  "number",
+  "account_name",
+  "whatsapp_number"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "description": "Sends these details to every Tanzanian site on its next pull (spec 0035).",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled"
+  },
+  {
+   "description": "The Lipa Namba payment image. JPEG, PNG or WebP, 2 MB and 4000 pixels per side at most.",
+   "fieldname": "image",
+   "fieldtype": "Attach Image",
+   "label": "Image",
+   "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "description": "SHA256 of the image, set on save.",
+   "fieldname": "image_hash",
+   "fieldtype": "Data",
+   "label": "Image Hash",
+   "read_only": 1
+  },
+  {
+   "description": "The amount printed on the image in whole TZS, if any. It must match the ClickPesa Yearly plan.",
+   "fieldname": "image_amount",
+   "fieldtype": "Int",
+   "label": "Image Amount",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_details",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "The Lipa Namba, 5 to 12 digits.",
+   "fieldname": "number",
+   "fieldtype": "Data",
+   "label": "Number",
+   "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "fieldname": "account_name",
+   "fieldtype": "Data",
+   "label": "Account Name",
+   "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "description": "In international form with no leading 0, for example 255632668049.",
+   "fieldname": "whatsapp_number",
+   "fieldtype": "Data",
+   "label": "WhatsApp Number",
+   "mandatory_depends_on": "eval:doc.enabled"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "link_display_mode": "Search",
+ "links": [],
+ "modified": "2026-12-09 04:43:03.383032",
+ "modified_by": "Administrator",
+ "module": "Rarebooks Control",
+ "name": "Books Lipa Namba Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "Billing Manager",
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "System Manager"
+  },
+  {
+   "read": 1,
+   "role": "Removal Manager"
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
