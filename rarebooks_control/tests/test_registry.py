@@ -11,7 +11,7 @@ from urllib3.exceptions import NewConnectionError
 
 from rarebooks_control import api, push, registry
 from rarebooks_control.providers import frappe_cloud
-from rarebooks_control.providers.frappe_cloud import FrappeCloudError, OutcomeUnknown
+from rarebooks_control.providers.frappe_cloud import FrappeCloudError, NotConfigured, OutcomeUnknown
 from rarebooks_control.signing import utc_now
 from rarebooks_control.tests.control import (
 	FakeCloudflare,
@@ -143,6 +143,32 @@ class TestRegister(RegistryTestCase):
 				self.register(**values)
 		self.assertEqual(frappe.db.count(SITE), 1)
 		self.assertNotIn("update_config", [c[0] for c in self.cloud.calls])
+
+	def test_a_failed_lookup_says_what_to_check_and_writes_nothing(self):
+		# covers: 0010 AC-10, 0013 AC-1 (a 403 names both the site name and the key)
+		cases = {
+			"key refused": (FrappeCloudError("get answered HTTP 401", 401), ["API key"]),
+			"not permitted": (
+				FrappeCloudError("get answered HTTP 403", 403),
+				[NEW, "custom domain", "API key"],
+			),
+			"not found": (FrappeCloudError("get answered HTTP 404", 404), [NEW, "custom domain"]),
+			"not configured": (NotConfigured("not set in site_config.json"), ["isn't set up"]),
+			"server error": (FrappeCloudError("get answered HTTP 502", 502), ["Try again"]),
+			"unreachable": (FrappeCloudError("get could not be reached"), ["Try again"]),
+			"no answer": (OutcomeUnknown("get sent, no answer"), ["Try again"]),
+		}
+		for name, (error, parts) in cases.items():
+			self.cloud.errors["get"] = error
+			with self.subTest(name), self.assertRaises(frappe.ValidationError) as raised:
+				self.register()
+			text = str(raised.exception)
+			for part in parts:
+				with self.subTest(name, part=part):
+					self.assertIn(part, text)
+			with self.subTest(name, check="try again"):
+				self.assertEqual("Try again" in text, "Try again" in parts)
+		self.assertEqual(frappe.db.count(SITE), 0)
 
 	def test_only_a_billing_manager_registers(self):
 		# covers: 0010 AC-10

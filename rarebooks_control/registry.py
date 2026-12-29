@@ -25,7 +25,7 @@ from frappe.utils import validate_email_address
 from rarebooks_control import removal_mail
 from rarebooks_control.providers import cloudflare, frappe_cloud
 from rarebooks_control.providers.cloudflare import CloudflareError
-from rarebooks_control.providers.frappe_cloud import FrappeCloudError, OutcomeUnknown
+from rarebooks_control.providers.frappe_cloud import FrappeCloudError, NotConfigured, OutcomeUnknown
 from rarebooks_control.push import mark_changed
 from rarebooks_control.signing import utc_now
 from rarebooks_control.site_calls import SiteCallFailed, call_site
@@ -63,9 +63,9 @@ def register_site(site: str, owner_email: str, site_url: str, subdomain: str) ->
 		frappe.throw(_("Set the Books bench group in Books Removal Settings first."))
 	try:
 		cloud = frappe_cloud.get_site(site)
-	except FrappeCloudError:
+	except FrappeCloudError as error:
 		frappe.log_error(f"Registry: Frappe Cloud couldn't be asked about {site}")
-		frappe.throw(_("Frappe Cloud couldn't be asked about this site. Try again."))
+		frappe.throw(_unasked_text(site, error))
 	if cloud["name"] != site or cloud["group"] != bench_group:
 		frappe.throw(_("Frappe Cloud shows no site {0} on the Books bench group.").format(site))
 	label = check_subdomain(subdomain)
@@ -89,6 +89,21 @@ def register_site(site: str, owner_email: str, site_url: str, subdomain: str) ->
 		config_refused()
 	frappe.db.set_value(SITE, row.name, "config_sent_on", utc_now())
 	return {"site": row.name, "config_status": "Pending"}
+
+
+def _unasked_text(site: str, error: FrappeCloudError) -> str:
+	"""What to check after Frappe Cloud didn't answer with the site (spec 0010 AC-10). Trying again only helps
+	when Frappe Cloud was out of reach or failing. A 403 is most often a name the team doesn't own, but a wrong
+	or revoked key can answer the same (spec 0013 AC-1), so that text names both."""
+	if isinstance(error, NotConfigured):
+		return _("Frappe Cloud API access isn't set up in the control site's config.")
+	if error.status == 401:
+		return _("Frappe Cloud refused the control site's API key. Check the key and secret in its config.")
+	if error.status in (frappe_cloud.FORBIDDEN, 404):
+		return _(
+			"Frappe Cloud shows your team no site {0}. Check that this is its Frappe Cloud name, not a custom domain. If the name is right, check the control site's API key and team."
+		).format(frappe.bold(frappe.utils.escape_html(site)))
+	return _("Frappe Cloud couldn't be reached or didn't answer properly. Try again in a few minutes.")
 
 
 @frappe.whitelist(methods=["POST"])

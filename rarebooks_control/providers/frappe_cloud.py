@@ -54,6 +54,10 @@ class OutcomeUnknown(FrappeCloudError):
 	(spec 0011 AC-1): the irreversible side may already have happened."""
 
 
+class NotConfigured(FrappeCloudError):
+	"""The key, secret or team is missing from `site_config.json`, so nothing was sent."""
+
+
 def get_site(name: str) -> dict:
 	"""The site's `name`, `status` and `group`. `group` is empty unless the team owns the bench group, and an
 	empty one fails every bench group check (spec 0011 AC-3)."""
@@ -298,5 +302,5 @@ def _not_sent(error: requests.RequestException) -> bool:
 def _credentials() -> tuple[str, str, str]:
 	values = [frappe.conf.get(key) for key in CONF_KEYS]
 	if not all(isinstance(value, str) and value for value in values):
-		raise FrappeCloudError("Frappe Cloud API access is not set in site_config.json")
+		raise NotConfigured("Frappe Cloud API access is not set in site_config.json")
 	return tuple(values)
