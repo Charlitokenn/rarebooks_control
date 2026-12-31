@@ -28,7 +28,7 @@ after_install = "rarebooks_control.install.after_install"
 scheduler_events = {
 	"cron": {
 		# Spec 0008 AC-13: pushes that are pending, or failing and due.
-		"* * * * *": ["rarebooks_control.push.sweep", "rarebooks_control.billing.reconcile_allocations"],
+		"* * * * *": ["rarebooks_control.push.sweep"],
 		# Spec 0010 AC-11, AC-16: the config ping and the stale run alert.
 		# Spec 0014 AC-10, AC-12, AC-13, AC-17: the claim sweep, the Owner step, the notice retries, the queue
 		# alerts and the 2 hour rule. AC-15, AC-16: the build poll and the ping of Ready pool sites.
@@ -40,12 +40,14 @@ scheduler_events = {
 			"rarebooks_control.bulk_import.sweep",
 		],
 	},
-	# Spec 0008 AC-10, AC-16, AC-18: checkout expiry and the ClickPesa reconcile hourly; the PayPal
+	# Spec 0008 AC-10, AC-16, AC-18: checkout expiry hourly; the PayPal
 	# reconcile, the 90 day payload purge and the payment failure digest daily.
 	# Spec 0007 AC-21: removal alerts hourly, the approval list and the removal digest daily.
 	# Spec 0010 AC-1: the removal round, driven by this site's own scheduler.
 	"hourly": [
 		"rarebooks_control.reconcile.hourly",
+		# Spec 0053 AC-14: the emails before and after a Lipa Namba payment runs out.
+		"rarebooks_control.reminders.hourly",
 		"rarebooks_control.removal_mail.hourly",
 		"rarebooks_control.removal.run_round",
 		# Spec 0014 AC-15, AC-16: stale pool sites, then the pool top up.

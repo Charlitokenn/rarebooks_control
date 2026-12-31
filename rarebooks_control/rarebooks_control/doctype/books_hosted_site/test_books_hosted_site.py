@@ -23,6 +23,8 @@ BILLING_FIELDS = (
 	"provider_reference",
 	"exempt",
 	"allow_test_plans",
+	"monthly_price_tzs",
+	"yearly_price_tzs",
 )
 
 

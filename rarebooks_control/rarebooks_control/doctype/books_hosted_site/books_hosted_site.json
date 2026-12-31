@@ -40,6 +40,10 @@
   "last_payment_on",
   "exempt",
   "allow_test_plans",
+  "monthly_price_tzs",
+  "yearly_price_tzs",
+  "renew_email_for",
+  "ended_email_for",
   "section_break_facts",
   "trial_ends_on",
   "time_zone",
@@ -239,7 +243,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Provider",
-   "options": "\nClickPesa\nPayPal\nLipa Namba",
+   "options": "\nPayPal\nLipa Namba",
    "permlevel": 1
   },
   {
@@ -417,13 +421,49 @@
    "label": "Pending Secret",
    "length": 64,
    "read_only": 1
+  },
+  {
+   "default": "0",
+   "description": "0 uses the plan's price",
+   "fieldname": "monthly_price_tzs",
+   "fieldtype": "Int",
+   "label": "Monthly Price (TZS)",
+   "non_negative": 1,
+   "permlevel": 1
+  },
+  {
+   "default": "0",
+   "description": "0 uses the plan's price",
+   "fieldname": "yearly_price_tzs",
+   "fieldtype": "Int",
+   "label": "Yearly Price (TZS)",
+   "non_negative": 1,
+   "permlevel": 1
+  },
+  {
+   "description": "The paid until date the renew notice was last emailed for (spec 0053)",
+   "fieldname": "renew_email_for",
+   "fieldtype": "Date",
+   "hidden": 1,
+   "label": "Renew Email For",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "The paid until date the payment ended email was last sent for (spec 0053)",
+   "fieldname": "ended_email_for",
+   "fieldtype": "Date",
+   "hidden": 1,
+   "label": "Ended Email For",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-08 12:54:27.093233",
+ "modified": "2026-12-31 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Rarebooks Control",
  "name": "Books Hosted Site",

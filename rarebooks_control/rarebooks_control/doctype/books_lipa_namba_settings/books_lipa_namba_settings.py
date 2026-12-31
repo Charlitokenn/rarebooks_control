@@ -32,9 +32,9 @@ class BooksLipaNambaSettings(Document):
 		account_name: DF.Data | None
 		enabled: DF.Check
 		image: DF.AttachImage | None
-		image_amount: DF.Int
 		image_hash: DF.Data | None
 		number: DF.Data | None
+		send_reminders: DF.Check
 		whatsapp_number: DF.Data | None
 	# end: auto-generated types
 
@@ -46,8 +46,6 @@ class BooksLipaNambaSettings(Document):
 			self.check_required()
 		self.check_numbers()
 		self.image_hash = hashlib.sha256(self.check_image()).hexdigest() if self.image else None
-		if self.enabled and self.image_amount:
-			self.check_image_amount()
 
 	def check_required(self):
 		labels = {
@@ -89,18 +87,6 @@ class BooksLipaNambaSettings(Document):
 			frappe.throw(_("The image must be 4000 pixels per side or smaller."))
 		return content
 
-	def check_image_amount(self):
-		"""The amount printed on the image matches the plan, so the page and the image never disagree (AC-7)."""
-		plan_amount = clickpesa_yearly_amount()
-		if plan_amount is None:
-			frappe.throw(_("There is no enabled ClickPesa Yearly plan to compare the image amount with."))
-		if int(self.image_amount) != plan_amount:
-			frappe.throw(
-				_(
-					"The image shows {0} but the ClickPesa Yearly plan is {1}. Upload a matching image or change the plan."
-				).format(f"{int(self.image_amount):,}", f"{plan_amount:,}")
-			)
-
 
 def image_content(file_url: str | None) -> bytes | None:
 	"""The bytes of the settings image through its File document's `get_content()` (AC-7, AC-8).
@@ -119,17 +105,6 @@ def image_content(file_url: str | None) -> bytes | None:
 	except (OSError, frappe.DoesNotExistError):
 		return None
 	return content.encode() if isinstance(content, str) else content
-
-
-def clickpesa_yearly_amount() -> int | None:
-	"""The enabled ClickPesa Yearly plan's amount in whole TZS, never a test plan."""
-	amount = frappe.db.get_value(
-		"Books Plan",
-		{"provider": "ClickPesa", "billing_period": "Yearly", "enabled": 1, "test_only": 0},
-		"amount",
-		order_by="name asc",
-	)
-	return int(amount) if amount is not None else None
 
 
 def _digits(value) -> str | None:

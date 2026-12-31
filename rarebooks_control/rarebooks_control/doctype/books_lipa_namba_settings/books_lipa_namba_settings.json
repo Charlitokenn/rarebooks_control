@@ -9,11 +9,11 @@
   "enabled",
   "image",
   "image_hash",
-  "image_amount",
   "column_break_details",
   "number",
   "account_name",
-  "whatsapp_number"
+  "whatsapp_number",
+  "send_reminders"
  ],
  "fields": [
   {
@@ -38,13 +38,6 @@
    "read_only": 1
   },
   {
-   "description": "The amount printed on the image in whole TZS, if any. It must match the ClickPesa Yearly plan.",
-   "fieldname": "image_amount",
-   "fieldtype": "Int",
-   "label": "Image Amount",
-   "non_negative": 1
-  },
-  {
    "fieldname": "column_break_details",
    "fieldtype": "Column Break"
   },
@@ -67,6 +60,13 @@
    "fieldtype": "Data",
    "label": "WhatsApp Number",
    "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "default": "0",
+   "description": "Emails Tanzanian shops before and after their payment runs out. Turn it on once every customer site is updated (spec 0053).",
+   "fieldname": "send_reminders",
+   "fieldtype": "Check",
+   "label": "Send reminder emails"
   }
  ],
  "grid_page_length": 50,
@@ -74,7 +74,7 @@
  "issingle": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-09 04:43:03.383032",
+ "modified": "2026-12-31 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Rarebooks Control",
  "name": "Books Lipa Namba Settings",

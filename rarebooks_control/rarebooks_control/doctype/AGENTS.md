@@ -9,7 +9,7 @@ The data model of the control site (spec 0008, plus the removal DocTypes from sp
 | File | Owns |
 |---|---|
 | `books_hosted_site/` | The registry, one row per hosted site (named by `site`): billing state, push state, control secrets |
-| `books_plan/` | Prices per provider and period: ClickPesa yearly in TZS, PayPal in USD with its PayPal plan id |
+| `books_plan/` | Default prices per provider and period: Lipa Namba in TZS, PayPal in USD with its PayPal plan id. A site's own TZS price is on Books Hosted Site (spec 0053) |
 | `books_checkout/` | One checkout attempt, found by its hidden `token_hash` |
 | `books_payment_event/` | Provider events, unique by `event_id` so each is handled once |
 | `books_removal_settings/` | Single: removal `mode`, pause, approval, the daily drop cap, and `books_bench_group`, the Frappe Cloud bench group that holds the customer sites (spec 0010) |
@@ -18,8 +18,8 @@ The data model of the control site (spec 0008, plus the removal DocTypes from sp
 | `books_signup/` | One self serve sign up from the marketing site (spec 0014): status Queued, Claiming, Preparing, Ready, Failed or Released, its step, and the claimed `hosted_site`. Unique on `email_key`, `clerk_user_id` and `subdomain`. `books_signup.js` adds Retry on a Failed one for a Billing Manager (`onboarding.retry_signup`, AC-18), and Release sign up with a reason on a Ready or Failed one (`onboarding.release_signup`, spec 0016). The read only Source section (`utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`, `utm_first_seen`) is set only in `request_site`'s insert, cleaned by `attribution.signup_fields`, never written after, and kept when a row is anonymized (spec 0037 AC-5, AC-8) |
 | `books_bulk_import/` | One bulk import of grid rows into one hosted site and one document type (spec 0025), Billing Manager only: status Draft, Checked, Importing, Success, Partial Success, Failed or Refused. Status and the server fields change only through `bulk_import._write` (`flags.bulk_import_write`). `books_bulk_import.js` draws the grid with the vendored jspreadsheet in `public/js/vendor/jspreadsheet/` (versions in `VERSIONS.txt`, updated by hand) |
 | `books_onboarding_settings/` | Single: sign up pause, `pool_size`, the daily claim cap, `discard_mode`, the pool build pause, the Frappe Cloud server, plan and domain for new sites, and the hidden `marketing_secret` with `marketing_notify_url` (spec 0014) |
-| `books_lipa_namba_payment/` | One M-Pesa Lipa Namba payment for a Tanzanian site (specs 0034, 0035), named `LNP-.#####`. A Billing Manager confirms, previews or rejects it in desk (`billing.confirm_lipa_namba`, `preview_lipa_namba`, `reject_lipa_namba`), and a confirmed one lifts the lock like a ClickPesa payment |
-| `books_lipa_namba_settings/` | Single: the Lipa Namba payment image, number and WhatsApp number that every ClickPesa site shows when checkout fails, sent in the `lipa_namba` block of `get_state` (spec 0035) |
+| `books_lipa_namba_payment/` | One M-Pesa Lipa Namba payment for a Tanzanian site (specs 0034, 0035, 0053), named `LNP-.#####`, for a `billing_period` and `months`, priced when it is saved. A Billing Manager confirms, previews or rejects it in desk (`billing.confirm_lipa_namba`, `preview_lipa_namba`, `reject_lipa_namba`), and a confirmed one pays the site for those months. While one is `Reported` its site is never removed |
+| `books_lipa_namba_settings/` | Single: the Lipa Namba payment image, number and WhatsApp number that every Tanzanian site shows on its Subscription page, sent in the `lipa_namba` block of `get_state` (spec 0035), and the `send_reminders` switch for `reminders.py` (spec 0053) |
 | `../../tests/data_model.py` | Test helpers: one user per role, `make_site` |
 
 ## Conventions
@@ -34,7 +34,7 @@ The data model of the control site (spec 0008, plus the removal DocTypes from sp
 - Billing fields on Books Hosted Site sit at permlevel 1, so only a Billing Manager writes them. A new billing field needs permlevel 1 and an entry in `BILLING_FIELDS` in the test.
 - Secrets live in hidden `Password` fields (stored encrypted, kept out of Version diffs). Read them with `doc.get_password(...)`.
 - Tests subclass `frappe.tests.IntegrationTestCase` and build rows through the helpers in `tests/data_model.py`.
-- The guarded fields of Books Lipa Namba Payment (`GUARDED_FIELDS` in its controller) change only through `billing.py`, which sets `flags.lipa_namba_write`. Billing Manager writes both Lipa Namba DocTypes; System Manager and Removal Manager only read them.
+- The guarded fields of Books Lipa Namba Payment (`GUARDED_FIELDS` in its controller) change only through `billing.py`, which sets `flags.lipa_namba_write`, and the price ones when the period or months change. Billing Manager writes both Lipa Namba DocTypes; System Manager and Removal Manager only read them.
 
 ## Gotchas
 
@@ -47,6 +47,6 @@ The data model of the control site (spec 0008, plus the removal DocTypes from sp
 
 ## Related specs
 
-Spec 0007 (trial end removal), spec 0008 (billing data model and roles), spec 0010 (Frappe Cloud hosting), spec 0011 (archive call mark), spec 0012 (custom domains), spec 0013 (archived site proof), spec 0014 (self serve onboarding), spec 0016 (release a sign up), spec 0025 (bulk import) and specs 0034 and 0035 (Lipa Namba fallback), kept in the `rarebooks-web` repo.
+Spec 0007 (trial end removal), spec 0008 (billing data model and roles), spec 0010 (Frappe Cloud hosting), spec 0011 (archive call mark), spec 0012 (custom domains), spec 0013 (archived site proof), spec 0014 (self serve onboarding), spec 0016 (release a sign up), spec 0025 (bulk import) and specs 0034, 0035 and 0053 (Lipa Namba payments, monthly and yearly), kept in the `rarebooks-web` repo.
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

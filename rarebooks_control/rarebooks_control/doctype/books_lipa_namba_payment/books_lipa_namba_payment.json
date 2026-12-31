@@ -11,15 +11,19 @@
  "field_order": [
   "site",
   "transaction_id",
+  "billing_period",
+  "months",
   "status",
   "source",
   "column_break_plan",
   "plan",
   "currency",
+  "unit_price",
   "amount_expected",
   "reported_on",
   "section_break_confirm",
   "amount_received",
+  "difference_reason",
   "paid_on",
   "payment_event",
   "column_break_confirmed",
@@ -36,6 +40,7 @@
    "label": "Site",
    "options": "Books Hosted Site",
    "reqd": 1,
+   "search_index": 1,
    "set_only_once": 1
   },
   {
@@ -152,13 +157,47 @@
    "fieldtype": "Small Text",
    "label": "Reject Reason",
    "read_only": 1
+  },
+  {
+   "default": "Monthly",
+   "fieldname": "billing_period",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Billing Period",
+   "options": "Monthly\nYearly",
+   "read_only_depends_on": "eval:doc.status=='Confirmed'",
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "description": "1 to 11 for Monthly. Yearly is always 12.",
+   "fieldname": "months",
+   "fieldtype": "Int",
+   "label": "Months",
+   "non_negative": 1,
+   "read_only_depends_on": "eval:doc.status=='Confirmed' || doc.billing_period=='Yearly'",
+   "reqd": 1
+  },
+  {
+   "description": "The price of one month, or of the year",
+   "fieldname": "unit_price",
+   "fieldtype": "Currency",
+   "label": "Unit Price",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "difference_reason",
+   "fieldtype": "Small Text",
+   "label": "Reason for the Different Amount",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-08 19:00:00.000000",
+ "modified": "2026-12-31 21:31:34.093084",
  "modified_by": "Administrator",
  "module": "Rarebooks Control",
  "name": "Books Lipa Namba Payment",

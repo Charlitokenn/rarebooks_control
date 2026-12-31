@@ -18,11 +18,10 @@ class BooksCheckout(Document):
 		amount: DF.Currency
 		billing_period: DF.Literal["Monthly", "Yearly"]
 		currency: DF.Literal["TZS", "USD"]
-		order_reference: DF.Data | None
 		paid_on: DF.Datetime | None
 		paypal_subscription_id: DF.Data | None
 		plan: DF.Link
-		provider: DF.Literal["ClickPesa", "PayPal"]
+		provider: DF.Literal["PayPal"]
 		provider_url: DF.SmallText
 		return_url: DF.Data
 		site: DF.Link

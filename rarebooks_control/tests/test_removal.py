@@ -27,6 +27,8 @@ from rarebooks_control.tests.control import (
 	call,
 	get,
 	issued,
+	make_monthly_plan,
+	make_plan,
 	reset_billing,
 )
 from rarebooks_control.tests.data_model import (
@@ -1144,7 +1146,7 @@ class TestCancel(RemovalTestCase):
 		body = {
 			"site": case.site,
 			"issued_at": issued(),
-			"provider": "ClickPesa",
+			"provider": "PayPal",
 			"billing_period": "Yearly",
 			"return_url": f"https://{case.site}/books/subscription",
 		}
@@ -1247,3 +1249,91 @@ class TestAlerts(RemovalTestCase):
 		):
 			removal.start_export(self.case("leak.rarebooks.app").name)
 		self.assertNotIn("X-Amz-Signature", self.case("leak.rarebooks.app").last_error or "")
+
+
+class TestPaymentWaiting(RemovalTestCase):
+	"""Spec 0053 AC-16: a shop that says it paid is never removed before someone checks the payment."""
+
+	SITE_NAME = "waiting.rarebooks.app"
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete("Books Plan")
+		make_plan()
+		make_monthly_plan()
+		self.site(self.SITE_NAME)
+
+	def record(self):
+		return frappe.get_doc(
+			{"doctype": "Books Lipa Namba Payment", "site": self.SITE_NAME, "transaction_id": "QAB12CD34E"}
+		).insert(ignore_permissions=True)
+
+	def confirm(self, record):
+		paid_on = (utc_now() + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+		return billing.confirm_lipa_namba(record.name, "40000", paid_on)
+
+	def started_drop(self):
+		"""A drop whose archive call failed, so the case is `Dropping` and nothing was asked of Frappe Cloud."""
+		case = self.to_drop_due(self.SITE_NAME)
+		self.cloud.errors["archive"] = FrappeCloudError("press.api.site.archive answered HTTP 500", 500)
+		case = self.drop_after(case)
+		self.assertEqual((case.status, bool(case.archive_requested_on)), ("Dropping", False))
+		return case
+
+	def test_a_drop_waits_for_the_payment_and_goes_on_once_it_is_rejected(self):
+		record = self.record()
+		case = self.drop_after(self.to_drop_due(self.SITE_NAME))
+		self.assertEqual((case.status, self.cloud.archives()), ("Holding", 0))
+		self.assertEqual(
+			removal.drop_refusal(case, frappe.get_single(SETTINGS)),
+			"the site has a Lipa Namba payment waiting for confirmation",
+		)
+		billing.reject_lipa_namba(record.name, "Not on the statement")
+		self.assertEqual((self.drop(self.SITE_NAME).status, self.cloud.archives()), ("Dropping", 1))
+
+	def test_recording_a_payment_releases_a_drop_that_never_asked_for_the_archive(self):
+		case = self.started_drop()
+		record = self.record()
+		case = self.case(self.SITE_NAME)
+		self.assertEqual((case.status, case.drop_started_on, case.attempts), ("Holding", None, 0))
+		self.assertEqual(case.approved_by, REMOVAL_MANAGER)
+		self.assertEqual(self.confirm(record)["status"], "Confirmed")
+		self.assertEqual(self.drop(self.SITE_NAME).status, "Cancelled")
+
+	def test_a_payment_between_the_checks_and_the_archive_still_stops_it(self):
+		case = self.started_drop()
+		record = self.record()
+		# As a job that had already passed its checks sees it: the case is back to Dropping, the payment is saved.
+		frappe.db.set_value(CASE, case.name, {"status": "Dropping", "drop_started_on": utc_now()})
+		self.cloud.errors.clear()
+		archives = self.cloud.archives()
+		removal.archive_now(frappe.get_doc(CASE, case.name, for_update=True))
+		self.assertEqual(self.cloud.archives(), archives)
+		# Confirm releases it again, which covers a Failed case someone retried in between.
+		self.assertEqual(self.confirm(record)["status"], "Confirmed")
+
+	def test_once_the_archive_was_asked_for_nothing_moves(self):
+		case = self.drop_after(self.to_drop_due(self.SITE_NAME))
+		self.assertTrue(case.archive_requested_on)
+		frappe.clear_messages()
+		record = self.record()
+		self.assertIn("settle this payment with the shop", str(frappe.get_message_log()))
+		self.assertEqual(self.case(self.SITE_NAME).status, "Dropping")
+		self.assertRaisesRegex(frappe.ValidationError, "being removed", self.confirm, record)
+
+	def test_a_discard_that_never_asked_for_the_archive_is_cancelled(self):
+		case = frappe.get_doc(
+			{
+				"doctype": CASE,
+				"site": self.SITE_NAME,
+				"mode": "live",
+				"kind": removal.DISCARD,
+				"removal_on": site_today(),
+				"status": "Dropping",
+				"drop_started_on": utc_now(),
+				"owner_email": OWNER,
+				"site_url": f"https://{self.SITE_NAME}",
+			}
+		).insert(ignore_permissions=True)
+		self.record()
+		self.assertEqual(frappe.db.get_value(CASE, case.name, "status"), "Cancelled")

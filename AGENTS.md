@@ -6,7 +6,7 @@ The RareBooks billing control site: a Frappe app holding the hosted site registr
 
 - **Language / Runtime**: Python 3.14 (`requires-python = ">=3.14"`)
 - **Framework**: Frappe version 16 (`frappe >=16.36.0,<17.0.0`), installed and managed by bench, not pip
-- **Key dependencies**: MariaDB 11.8, Redis (cache and queue), `requests` (comes with Frappe); payment providers ClickPesa (TZS) and PayPal (USD)
+- **Key dependencies**: MariaDB 11.8, Redis (cache and queue), `requests` (comes with Frappe); payments by M-Pesa Lipa Namba (TZS, confirmed by hand in desk) and PayPal (USD)
 - **Package manager**: bench (`frappe-bench` via `uv tool install`); build backend flit_core
 
 ## Build approach
@@ -55,8 +55,9 @@ Specs are referenced by number in commits, comments and tests (for example spec 
 - `tests/attribution-cases.json` must stay byte for byte identical to `tests/onboarding/attribution-cases.json` in `rarebooks-site`: `attribution.clean` and the Worker's `src/lib/attribution.ts` follow one cleaning rule for campaign tags (spec 0037 AC-3). Change both together.
 - The four guest endpoints in `onboarding.py` (`check_subdomain`, `request_site`, `signup_status`, `owner_link`) are called only by the `rarebooks-site` Worker, signed with Books Onboarding Settings `marketing_secret`, never a site's `control_secret` (spec 0014 AC-8).
 - Email the operator through `alerts.send_ops`, never `frappe.sendmail(now=True)`: Frappe sends that after the commit with no guard, so an SMTP outage turns a saved change into HTTP 500 and a signed endpoint loses its answer.
-- Every payment change goes through `billing.confirm_*`: lock the site row, ask the provider, then write. A webhook body alone never changes billing (spec 0008 AC-7).
-- Only `providers/clickpesa.py` talks to ClickPesa; tests patch its functions. Its credentials come from site config (`clickpesa_client_id`, `clickpesa_api_key`, `clickpesa_checksum_key`) and are never logged.
+- Every payment change goes through `billing.confirm_*`: lock the site row, ask PayPal or check the Lipa Namba record, then write. A webhook body alone never changes billing (spec 0008 AC-9). A payment by the period, from any provider, is applied by `billing.apply_paid_period` (spec 0053).
+- Only `pricing.price_for` works out what a site pays: its own `monthly_price_tzs` or `yearly_price_tzs`, else the Books Plan `amount`. Never read a plan's `amount` for a TZS site anywhere else (spec 0053 AC-3).
+- `state.GRACE_DAYS` and `state.RENEW_NOTICE_DAYS` have a copy in `rarebooks-web` (`frappe_books/subscription/clock.py`), and a test in each repo pins them. Change both together (spec 0053 AC-13).
 - Only `providers/frappe_cloud.py` talks to Frappe Cloud, at `https://cloud.frappe.io` with no redirect followed (an archive must never be sent twice, spec 0011 AC-1); tests patch every public function (`get_site`, `update_config`, `archive`, the domain methods of spec 0012 and `new_site` for the warm pool, spec 0014 AC-15). Its key, secret and team come from site config (`frappe_cloud_api_key`, `frappe_cloud_api_secret`, `frappe_cloud_team`), act on every site of the team, and are never logged.
 - Frappe Cloud's `update_config` replaces a site's whole config with the list it is given, so `frappe_cloud.update_config` reads the Site Config rows (`press.api.client.get_list`) and sends the merged list; a Password row goes back as its `*******` mask, which press keeps as stored. A failed read writes nothing (spec 0010 AC-11).
 - A 403 from Frappe Cloud's `get` never proves an archive by itself, since a wrong or revoked key answers the same; it counts only for a drop we started, together with `domain_exists` showing the site's name released (`removal.site_archived`, spec 0013 AC-1).

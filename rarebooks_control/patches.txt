@@ -7,3 +7,4 @@
 rarebooks_control.patches.v0_1.delete_books_hosting_bench
 rarebooks_control.patches.v0_1.blank_pool_status
 rarebooks_control.patches.v0_1.ready_signups_waiting_on_domain
+rarebooks_control.patches.v0_1.lipa_namba_plans

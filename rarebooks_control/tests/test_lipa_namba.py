@@ -1,19 +1,28 @@
-"""Spec 0034 and spec 0035: Lipa Namba payments, recorded in desk and confirmed or rejected by a Billing Manager.
+"""Spec 0034, 0035 and 0053: Lipa Namba payments, recorded in desk for a period and months, and confirmed or rejected
+by a Billing Manager.
 
 Spec 0035 retired the customer report flow (AC-11); `Page` records from 0034 stay confirmable."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from threading import Barrier, Thread
 from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_days, get_datetime, getdate
+from frappe.utils import add_days, add_years, get_datetime, getdate
 
-from rarebooks_control import api, billing
+from rarebooks_control import api, billing, push, reconcile
 from rarebooks_control.signing import utc_now
-from rarebooks_control.state import clickpesa_paid_until
-from rarebooks_control.tests.control import answer, call, issued, make_plan, reset_billing
+from rarebooks_control.state import paid_period_end
+from rarebooks_control.tests.control import (
+	CustomerStub,
+	answer,
+	call,
+	issued,
+	make_monthly_plan,
+	make_plan,
+	reset_billing,
+)
 from rarebooks_control.tests.data_model import (
 	BILLING_MANAGER,
 	REMOVAL_MANAGER,
@@ -54,7 +63,8 @@ class LipaNambaTestCase(IntegrationTestCase):
 	def setUp(self):
 		reset_billing()
 		frappe.db.delete("Books Plan")
-		self.plan = make_plan(amount=120000)
+		self.yearly = make_plan()
+		self.monthly = make_monthly_plan()
 		self.ops = patch("rarebooks_control.alerts.send_ops").start()
 		self.addCleanup(patch.stopall)
 		self.row = make_site("duka.rarebooks.app")
@@ -109,7 +119,9 @@ class IntegrationTestDeskRecord(LipaNambaTestCase):
 		self.assertEqual(
 			(record.transaction_id, record.status, record.source), ("QZZ98YY77X", "Reported", "Desk")
 		)
-		self.assertEqual(int(record.amount_expected), 120000)
+		self.assertEqual((record.billing_period, record.months), ("Monthly", 1))
+		self.assertEqual((record.plan, int(record.unit_price)), (self.monthly.name, 40000))
+		self.assertEqual(int(record.amount_expected), 40000)
 		self.ops.assert_not_called()
 
 	def test_the_status_changes_only_through_billing(self):
@@ -163,9 +175,12 @@ def statement(moment) -> str:
 
 
 def page_record(site: str, transaction_id: str = "QAB12CD34E") -> str:
-	"""A `Page` record as the 0034 report flow left it, so these tests prove such records stay confirmable."""
+	"""A `Page` record as the 0034 report flow left it, a year after the spec 0053 patch, so these tests prove such
+	records stay confirmable."""
 	record = frappe.new_doc(LIPA_NAMBA)
-	record.update({"site": site, "transaction_id": transaction_id, "source": "Page"})
+	record.update(
+		{"site": site, "transaction_id": transaction_id, "source": "Page", "billing_period": "Yearly"}
+	)
 	record.flags.lipa_namba_write = True
 	record.insert(ignore_permissions=True)
 	return record.name
@@ -181,18 +196,26 @@ class ConfirmTestCase(LipaNambaTestCase):
 		self.name = page_record(self.row.name)
 		frappe.set_user(BILLING_MANAGER)
 
-	def confirm(self, amount="120,000", paid_on=None):
+	def confirm(self, amount="400,000", paid_on=None, reason=None):
 		paid_on = paid_on or statement(utc_now() - timedelta(hours=1))
-		return billing.confirm_lipa_namba(self.name, amount, paid_on)
+		return billing.confirm_lipa_namba(self.name, amount, paid_on, reason)
+
+	def desk_record(self, transaction_id="DESK1234", **values):
+		"""A record made in desk, which `confirm` then confirms."""
+		record = frappe.get_doc(
+			{"doctype": LIPA_NAMBA, "site": self.row.name, "transaction_id": transaction_id, **values}
+		).insert()
+		self.name = record.name
+		return record
 
 
 class IntegrationTestConfirm(ConfirmTestCase):
-	def test_a_confirm_buys_a_year_like_clickpesa_and_pushes_it(self):
+	def test_a_confirm_buys_a_year_and_pushes_it(self):
 		# covers: AC-10, AC-16 (only the confirm writes paid_until)
 		paid = (utc_now() - timedelta(hours=1)).replace(second=0, microsecond=0)
 		result = self.confirm(paid_on=statement(paid))
 		row = frappe.get_doc(SITE, self.row.name)
-		expected = clickpesa_paid_until(None, paid, row.trial_ends_on, row.time_zone)
+		expected = paid_period_end(None, paid, row.trial_ends_on, row.time_zone, 12)
 		self.assertEqual(result, {"status": "Confirmed", "paid_until": str(expected)})
 		self.assertEqual(
 			(row.provider, row.provider_reference, row.billing_period, row.auto_renews),
@@ -202,7 +225,7 @@ class IntegrationTestConfirm(ConfirmTestCase):
 		record = frappe.get_doc(LIPA_NAMBA, self.name)
 		self.assertEqual(
 			(record.status, record.confirmed_by, int(record.amount_received)),
-			("Confirmed", BILLING_MANAGER, 120000),
+			("Confirmed", BILLING_MANAGER, 400000),
 		)
 		event = frappe.get_doc("Books Payment Event", record.payment_event)
 		self.assertEqual(
@@ -210,17 +233,117 @@ class IntegrationTestConfirm(ConfirmTestCase):
 			(f"lipa:{self.name}", "lipa_namba_confirmed", "Applied", "Lipa Namba"),
 		)
 		self.queue_push.assert_called_with(self.row.name)
+		self.assertEqual((row.state_version, row.push_status), (1, "Pending"))
 		self.assertTrue(
 			frappe.db.exists("Email Queue", {"reference_doctype": SITE, "reference_name": self.row.name})
 		)
 
+		# The customer site gets the new state in one push.
+		stub = CustomerStub(row.get_password("control_secret"))
+		with patch("rarebooks_control.push.post", stub):
+			push.push_site(row.name)
+		row.reload()
+		self.assertEqual((row.push_status, row.pushed_version), ("Synced", 1))
+		self.assertEqual(
+			(stub.pushes[0]["paid_until"], stub.pushes[0]["provider_reference"]),
+			(str(expected), "QAB12CD34E"),
+		)
+
+	def test_three_months_at_the_sites_own_price(self):
+		# covers: spec 0053 AC-3, AC-8, AC-10, AC-12
+		frappe.db.set_value(SITE, self.row.name, {"monthly_price_tzs": 35000, "language": "en"})
+		record = self.desk_record(billing_period="Monthly", months=3)
+		self.assertEqual((int(record.unit_price), int(record.amount_expected)), (35000, 105000))
+		paid = (utc_now() - timedelta(hours=1)).replace(second=0, microsecond=0)
+		preview = billing.preview_lipa_namba(self.name, statement(paid))
+		with patch("rarebooks_control.billing.frappe.sendmail") as sendmail:
+			result = self.confirm("105,000", statement(paid))
+		expected = paid_period_end(None, paid, None, "Africa/Dar_es_Salaam", 3)
+		self.assertEqual((result["paid_until"], preview["paid_until"]), (str(expected), str(expected)))
+		row = frappe.get_doc(SITE, self.row.name)
+		self.assertEqual((row.provider, row.billing_period, row.auto_renews), ("Lipa Namba", "Monthly", 0))
+		sendmail.assert_called_once()
+		message = sendmail.call_args.kwargs["message"]
+		self.assertIn("Billing period: Monthly<br>Months paid: 3<br>", message)
+
+	def test_a_yearly_receipt_has_no_months_line(self):
+		# covers: spec 0053 AC-12
+		frappe.db.set_value(SITE, self.row.name, "language", "en")
+		with patch("rarebooks_control.billing.frappe.sendmail") as sendmail:
+			self.confirm()
+		self.assertNotIn("Months paid", sendmail.call_args.kwargs["message"])
+
+	def test_a_shop_with_no_time_zone_is_read_in_dar_es_salaam(self):
+		# covers: spec 0053 AC-10 (22:30 UTC on day 7 is 01:30 on day 8 in Dar es Salaam, so it is late)
+		self.freeze(datetime(2027, 3, 18, 6))
+		frappe.db.set_value(SITE, self.row.name, {"time_zone": None, "paid_until": "2027-03-10"})
+		self.desk_record()
+		self.assertEqual(self.confirm("40000", "2027-03-18 01:30")["paid_until"], "2027-04-17")
+
+	def test_a_slow_confirm_costs_no_days(self):
+		# covers: spec 0053 AC-10 (paid on 17 March in grace, confirmed on 25 March)
+		self.freeze(datetime(2027, 3, 25, 9))
+		frappe.db.set_value(SITE, self.row.name, "paid_until", "2027-03-10")
+		self.desk_record()
+		self.assertEqual(self.confirm("40000", "2027-03-17 12:00")["paid_until"], "2027-04-10")
+
+	def freeze(self, now):
+		for target in (
+			"rarebooks_control.billing.utc_now",
+			"rarebooks_control.rarebooks_control.doctype.books_lipa_namba_payment.books_lipa_namba_payment.utc_now",
+		):
+			patcher = patch(target, return_value=now)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+
 	def test_a_wrong_amount_is_refused_with_both_amounts(self):
-		# covers: AC-11
-		with self.assertRaisesRegex(frappe.ValidationError, "119999 TZS.*120000 TZS"):
-			self.confirm("119,999")
+		# covers: AC-11, spec 0053 AC-9 (a blank reason is no reason)
+		for reason in (None, "", "   "):
+			with (
+				self.subTest(reason=reason),
+				self.assertRaisesRegex(frappe.ValidationError, "399999 TZS.*400000 TZS.*Write a reason"),
+			):
+				self.confirm("399,999", reason=reason)
 		frappe.set_user("Administrator")
 		self.assertEqual(frappe.db.get_value(LIPA_NAMBA, self.name, "status"), "Reported")
 		self.assertFalse(frappe.db.get_value(SITE, self.row.name, "paid_until"))
+		self.assertFalse(frappe.db.exists("Books Payment Event", {"site": self.row.name}))
+
+	def test_a_wrong_amount_with_a_reason_is_confirmed_and_the_reason_is_kept(self):
+		# covers: spec 0053 AC-9 (still there after the events lose their raw data)
+		self.assertEqual(self.confirm("300,000", reason=" Paid the old price ")["status"], "Confirmed")
+		record = frappe.get_doc(LIPA_NAMBA, self.name)
+		self.assertEqual(
+			(int(record.amount_received), int(record.amount_expected), record.confirmed_by),
+			(300000, 400000, BILLING_MANAGER),
+		)
+		self.assertEqual(record.difference_reason, "Paid the old price")
+		payload = frappe.db.get_value("Books Payment Event", record.payment_event, "raw_payload")
+		self.assertIn("Paid the old price", payload)
+
+		old = utc_now() - timedelta(days=91)
+		frappe.db.set_value("Books Payment Event", record.payment_event, "received_on", old)
+		reconcile.purge_raw_payloads()
+		self.assertFalse(frappe.db.get_value("Books Payment Event", record.payment_event, "raw_payload"))
+		self.assertEqual(
+			frappe.db.get_value(LIPA_NAMBA, self.name, "difference_reason"), "Paid the old price"
+		)
+
+	def test_a_reason_with_the_right_amount_is_not_stored(self):
+		# covers: spec 0053 AC-9
+		self.confirm(reason="Not needed")
+		self.assertFalse(frappe.db.get_value(LIPA_NAMBA, self.name, "difference_reason"))
+
+	def test_no_reason_makes_a_zero_or_part_shilling_amount_good(self):
+		# covers: spec 0053 AC-9
+		for amount in ("0", "-400000", "400000.5"):
+			with self.subTest(amount=amount):
+				self.assertRaises(frappe.ValidationError, self.confirm, amount, reason="Because")
+
+	def test_a_plan_of_another_period_is_refused(self):
+		# covers: spec 0053 Control site code (the plan's period must be the record's)
+		frappe.db.set_value("Books Plan", self.yearly.name, "billing_period", "Monthly")
+		self.assertRaisesRegex(frappe.ValidationError, "isn't Yearly", self.confirm)
 
 	def test_amount_text_rules(self):
 		# covers: AC-11 (commas and spaces ignored; text, a fraction, zero and negatives refused)
@@ -252,7 +375,7 @@ class IntegrationTestConfirm(ConfirmTestCase):
 		):
 			with self.subTest(value=value):
 				self.assertRaisesRegex(
-					frappe.ValidationError, message, billing.confirm_lipa_namba, self.name, "120000", value
+					frappe.ValidationError, message, billing.confirm_lipa_namba, self.name, "400000", value
 				)
 				self.assertRaisesRegex(
 					frappe.ValidationError, message, billing.preview_lipa_namba, self.name, value
@@ -290,7 +413,8 @@ class IntegrationTestConfirm(ConfirmTestCase):
 	def test_paid_until_never_moves_earlier(self):
 		later = add_days(getdate(), 900)
 		frappe.db.set_value(SITE, self.row.name, "paid_until", later)
-		self.assertEqual(self.confirm()["paid_until"], str(getdate(add_days(later, 365))))
+		# A year that has a 29 February in it is a day longer.
+		self.assertEqual(self.confirm()["paid_until"], str(getdate(add_years(later, 1))))
 
 	def test_the_preview_shows_paid_until_and_the_ahead_warning(self):
 		# covers: AC-10 (the confirm dialog's preview and warning)
@@ -300,7 +424,7 @@ class IntegrationTestConfirm(ConfirmTestCase):
 		frappe.db.set_value(SITE, self.row.name, "paid_until", add_days(getdate(), 40))
 		preview = billing.preview_lipa_namba(self.name, paid_on)
 		self.assertTrue(preview["already_ahead"])
-		self.assertEqual(preview["paid_until"], str(getdate(add_days(getdate(), 40 + 365))))
+		self.assertEqual(preview["paid_until"], str(getdate(add_years(add_days(getdate(), 40), 1))))
 		self.assertFalse(frappe.db.get_value(LIPA_NAMBA, self.name, "paid_on"))
 
 	def test_only_a_billing_manager_confirms_or_rejects(self):
@@ -318,12 +442,83 @@ class IntegrationTestConfirm(ConfirmTestCase):
 
 	def test_a_desk_record_confirms_through_the_same_checks(self):
 		# covers: AC-13
-		record = frappe.get_doc(
-			{"doctype": LIPA_NAMBA, "site": self.row.name, "transaction_id": "DESK1234"}
-		).insert()
-		self.name = record.name
+		self.desk_record()
 		self.assertRaisesRegex(frappe.ValidationError, "is not the expected", self.confirm, "100")
-		self.assertEqual(self.confirm()["status"], "Confirmed")
+		self.assertEqual(self.confirm("40000")["status"], "Confirmed")
+
+
+class IntegrationTestPeriodAndMonths(ConfirmTestCase):
+	def terms(self, record):
+		return (
+			record.plan,
+			record.billing_period,
+			record.months,
+			int(record.unit_price),
+			int(record.amount_expected),
+		)
+
+	def test_changing_the_period_prices_it_again_all_together(self):
+		# covers: spec 0053 AC-8
+		record = self.desk_record(months=2)
+		self.assertEqual(self.terms(record), (self.monthly.name, "Monthly", 2, 40000, 80000))
+		record.billing_period = "Yearly"
+		record.save()
+		self.assertEqual(self.terms(record), (self.yearly.name, "Yearly", 12, 400000, 400000))
+		record.billing_period = "Monthly"
+		record.save()
+		self.assertEqual(self.terms(record), (self.monthly.name, "Monthly", 1, 40000, 40000))
+		record.months = 11
+		record.save()
+		self.assertEqual(self.terms(record), (self.monthly.name, "Monthly", 11, 40000, 440000))
+
+	def test_only_a_change_of_period_or_months_prices_it_again(self):
+		# covers: spec 0053 AC-8 (at today's price)
+		record = self.desk_record()
+		frappe.db.set_value("Books Plan", self.monthly.name, "amount", 45000)
+		record.save()
+		self.assertEqual(self.terms(record), (self.monthly.name, "Monthly", 1, 40000, 40000))
+		record.months = 2
+		record.save()
+		self.assertEqual(self.terms(record), (self.monthly.name, "Monthly", 2, 45000, 90000))
+
+	def test_monthly_takes_1_to_11_months(self):
+		# covers: spec 0053 AC-8
+		for months in (0, 12, 13):
+			with self.subTest(months=months):
+				self.assertRaises(frappe.ValidationError, self.desk_record, months=months)
+
+	def test_a_confirmed_payment_keeps_its_period_and_months(self):
+		# covers: spec 0053 AC-8 (1 confirmed month never becomes 11)
+		self.desk_record()
+		self.confirm("40000")
+		for values in ({"months": 11}, {"billing_period": "Yearly"}):
+			with self.subTest(**values):
+				record = frappe.get_doc(LIPA_NAMBA, self.name)
+				record.update(values)
+				self.assertRaisesRegex(frappe.ValidationError, "confirmed payment can't", record.save)
+
+	def test_a_rejected_payment_can_still_change(self):
+		# covers: spec 0053 AC-8
+		self.desk_record()
+		billing.reject_lipa_namba(self.name, "Wrong period")
+		record = frappe.get_doc(LIPA_NAMBA, self.name)
+		record.billing_period = "Yearly"
+		record.save()
+		self.assertEqual(self.terms(record)[1:], ("Yearly", 12, 400000, 400000))
+
+	def test_the_price_and_the_reason_are_never_typed(self):
+		# covers: spec 0053 Data model (GUARDED_FIELDS)
+		self.desk_record()
+		for values in ({"unit_price": 1}, {"amount_expected": 1}, {"difference_reason": "x"}):
+			with self.subTest(**values):
+				record = frappe.get_doc(LIPA_NAMBA, self.name)
+				record.update(values)
+				self.assertRaisesRegex(frappe.ValidationError, "Confirm and Reject", record.save)
+
+	def test_no_plan_for_the_period_refuses_the_record(self):
+		# covers: spec 0053 Value sourcing
+		frappe.db.set_value("Books Plan", self.monthly.name, "enabled", 0)
+		self.assertRaisesRegex(frappe.ValidationError, "No Lipa Namba Monthly plan", self.desk_record)
 
 
 class IntegrationTestReject(ConfirmTestCase):
@@ -379,8 +574,8 @@ class IntegrationTestReject(ConfirmTestCase):
 
 
 class IntegrationTestParallelConfirms(ConfirmTestCase):
-	def test_two_confirms_at_once_apply_one_year(self):
-		# covers: AC-15
+	def test_two_confirms_at_once_apply_one_period(self):
+		# covers: AC-15, spec 0053 AC-12
 		frappe.set_user("Administrator")
 		frappe.db.commit()
 		self.addCleanup(commit_cleanup)
@@ -388,12 +583,19 @@ class IntegrationTestParallelConfirms(ConfirmTestCase):
 
 		def confirm():
 			frappe.set_user(BILLING_MANAGER)
-			return billing.confirm_lipa_namba(self.name, "120000", paid_on)["status"]
+			return billing.confirm_lipa_namba(self.name, "400000", paid_on)["status"]
 
 		results = run_together(confirm)
 		self.assertEqual(results.count("Confirmed"), 1, results)
-		self.assertIn("already", " ".join(str(result) for result in results))
+		# The one that waited sees the payment is done, or MariaDB refuses its read of the changed row (error 1020,
+		# with `innodb_snapshot_isolation`). Either way it applied nothing.
+		[refused] = [str(result) for result in results if result != "Confirmed"]
+		self.assertTrue("already" in refused or "1020" in refused, refused)
 		self.assertEqual(frappe.db.count("Books Payment Event", {"event_id": f"lipa:{self.name}"}), 1)
+		paid_until = frappe.db.get_value(SITE, self.row.name, "paid_until")
+		self.assertEqual(
+			getdate(paid_until), paid_period_end(None, billing.statement_time(paid_on, None), None, None, 12)
+		)
 
 
 def commit_cleanup():

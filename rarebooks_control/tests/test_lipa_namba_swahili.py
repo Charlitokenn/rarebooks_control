@@ -1,4 +1,4 @@
-"""Swahili for every user facing string spec 0035 added or changed on the control site (AC-14)."""
+"""Swahili for every user facing string specs 0035 (AC-14) and 0053 (AC-21) added or changed on the control site."""
 
 import ast
 import csv
@@ -10,6 +10,10 @@ from frappe.tests import IntegrationTestCase
 from frappe.translate import get_all_translations
 
 import rarebooks_control
+from rarebooks_control import reminders
+from rarebooks_control.rarebooks_control.doctype.books_lipa_namba_payment import (
+	books_lipa_namba_payment,
+)
 from rarebooks_control.rarebooks_control.doctype.books_lipa_namba_settings import (
 	books_lipa_namba_settings,
 )
@@ -19,7 +23,13 @@ PLACEHOLDER = re.compile(r"\{\d+\}")
 BILLING_STRINGS = (
 	"Write the time as YYYY-MM-DD HH:mm, as on the M-Pesa statement.",
 	"Send us your M-Pesa message again on WhatsApp or in the support chat.",
+	"The amount received, {0} {1}, is not the expected {2} {1}. Write a reason to confirm it anyway.",
+	"The plan of this payment isn't {0}. Change its billing period and save it first.",
+	"Months paid: {0}",
+	"A Lipa Namba payment was recorded for the site.",
 )
+# The desk form's own strings, in `books_lipa_namba_payment.js`.
+FORM_STRINGS = re.compile(r'__\(\s*"((?:[^"\\]|\\.)*)"')
 
 
 def translated_literals(path: str) -> list[str]:
@@ -50,7 +60,14 @@ class IntegrationTestLipaNambaSwahili(IntegrationTestCase):
 		super().setUpClass()
 		frappe.clear_cache()
 		cls.swahili = get_all_translations("sw")
-		cls.strings = translated_literals(books_lipa_namba_settings.__file__) + list(BILLING_STRINGS)
+		cls.strings = [
+			text
+			for module in (books_lipa_namba_settings, books_lipa_namba_payment, reminders)
+			for text in translated_literals(module.__file__)
+		]
+		with open(books_lipa_namba_payment.__file__.removesuffix("py") + "js", encoding="utf-8") as file:
+			cls.strings += FORM_STRINGS.findall(file.read())
+		cls.strings += BILLING_STRINGS
 
 	def test_the_settings_and_changed_billing_strings_have_swahili(self):
 		# covers: AC-14 (every new or changed control string is translated)

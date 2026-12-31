@@ -7,9 +7,9 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
-# ClickPesa takes whole shillings, PayPal takes US cents (spec 0008).
+# Lipa Namba takes whole shillings, PayPal takes US cents (spec 0008, spec 0053 AC-1).
 CURRENCY_STEP = {"TZS": Decimal("1"), "USD": Decimal("0.01")}
-PROVIDER_CURRENCY = {"ClickPesa": "TZS", "PayPal": "USD"}
+PROVIDER_CURRENCY = {"Lipa Namba": "TZS", "PayPal": "USD"}
 
 
 class BooksPlan(Document):
@@ -27,7 +27,7 @@ class BooksPlan(Document):
 		enabled: DF.Check
 		label: DF.Data
 		paypal_plan_id: DF.Data | None
-		provider: DF.Literal["ClickPesa", "PayPal"]
+		provider: DF.Literal["Lipa Namba", "PayPal"]
 		test_only: DF.Check
 	# end: auto-generated types
 
@@ -37,9 +37,7 @@ class BooksPlan(Document):
 		self.validate_unique()
 
 	def validate_provider_terms(self):
-		"""ClickPesa is yearly in TZS; PayPal is in USD and needs the plan id made in PayPal."""
-		if self.provider == "ClickPesa" and self.billing_period != "Yearly":
-			frappe.throw(_("ClickPesa plans are yearly only."))
+		"""Lipa Namba is in TZS (spec 0053 AC-1); PayPal is in USD and needs the plan id made in PayPal."""
 		if self.currency != PROVIDER_CURRENCY[self.provider]:
 			frappe.throw(
 				_("{0} plans are priced in {1}.").format(self.provider, PROVIDER_CURRENCY[self.provider])

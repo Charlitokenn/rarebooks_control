@@ -1,6 +1,6 @@
 """Scheduled jobs that catch what a webhook missed, and keep the records tidy (spec 0008 AC-10, AC-16, AC-18).
 
-Each check goes through the same `billing.check_*` step as the return page, so a missed webhook is applied
+Each check goes through the same `billing.check_paypal` step as the return page, so a missed webhook is applied
 exactly as the webhook would have applied it. One failing provider call is logged and skipped; it never
 stops the rest of the run.
 """
@@ -12,13 +12,11 @@ from frappe import _
 
 from rarebooks_control import billing
 from rarebooks_control.alerts import send_ops
-from rarebooks_control.providers.clickpesa import ClickPesaError
 from rarebooks_control.providers.paypal import PayPalError
 from rarebooks_control.signing import utc_now
 
 CHECKOUT = "Books Checkout"
 EVENT = "Books Payment Event"
-CLICKPESA_WINDOW = timedelta(hours=48)
 PAYPAL_CHECKOUT_WINDOW = timedelta(days=7)
 CHECKOUT_LIFETIME = timedelta(hours=24)
 RAW_PAYLOAD_DAYS = 90
@@ -27,7 +25,6 @@ DIGEST_WINDOW = timedelta(days=1)
 
 def hourly():
 	expire_checkouts()
-	reconcile_clickpesa()
 
 
 def daily():
@@ -45,21 +42,6 @@ def expire_checkouts():
 		"Expired",
 	)
 	frappe.db.commit()
-
-
-def reconcile_clickpesa():
-	"""Every `Created` or `Expired` ClickPesa checkout less than 48 hours old (AC-16)."""
-	checkouts = frappe.get_all(
-		CHECKOUT,
-		filters={
-			"provider": "ClickPesa",
-			"status": ("in", ("Created", "Expired")),
-			"creation": (">", frappe.utils.now_datetime() - CLICKPESA_WINDOW),
-		},
-		pluck="name",
-	)
-	for checkout in checkouts:
-		_run(billing.check_clickpesa, checkout, ClickPesaError)
 
 
 def reconcile_paypal():

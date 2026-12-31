@@ -32,14 +32,14 @@ from werkzeug.utils import redirect
 from werkzeug.wrappers import Response
 
 from rarebooks_control import analytics, export_storage, removal_mail, signing
-from rarebooks_control.billing import billing_state, page
+from rarebooks_control.billing import billing_state, page, payment_waiting
 from rarebooks_control.providers import frappe_cloud
 from rarebooks_control.providers.frappe_cloud import FrappeCloudError, OutcomeUnknown
 from rarebooks_control.rarebooks_control.doctype.books_removal_case.books_removal_case import (
 	FINAL_STATUSES,
 )
 from rarebooks_control.site_calls import SiteCallFailed, call_site
-from rarebooks_control.state import site_date
+from rarebooks_control.state import GRACE_DAYS, site_date
 
 SITE = "Books Hosted Site"
 CASE = "Books Removal Case"
@@ -52,8 +52,6 @@ OK, CONFLICT, TOO_MANY, BAD_REQUEST, NOT_FOUND, UNAVAILABLE = 200, 409, 429, 400
 ERROR_CHARACTERS = 2000
 # Warning offsets in days before `removal_on`, by kind (spec 0007 AC-4).
 WARNING_OFFSETS = {"Trial": (4, 2, 1), "Lapsed": (14, 3, 1)}
-# Spec 0005: a site is in grace for 7 days after `paid_until`, and is still a paying site then.
-GRACE_DAYS = 7
 EXPORT_AFTER_WARNING = timedelta(hours=24)
 HOLD = timedelta(hours=72)
 LINK_LIFETIME = timedelta(days=30)
@@ -67,6 +65,8 @@ EXPORTS_PER_RUN = 3
 # Spec 0007 AC-11: no checkout starts in the last hour before `hold_until`, so no payment starts while a drop can.
 CHECKOUT_FREEZE = timedelta(hours=1)
 ERROR_RUNS_ALERT_AT = 3
+# Spec 0053 AC-16: a shop that says it paid is never removed before someone checks the payment.
+PAYMENT_WAITING = "the site has a Lipa Namba payment waiting for confirmation"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 STEPS = ("export", "upload")
 DROP_PHASES = ("locked", "lapsed")
@@ -329,6 +329,26 @@ def is_being_removed(site: str) -> bool:
 def is_dropping(site: str) -> bool:
 	"""A payment for a site being dropped is not applied (spec 0008 AC-17)."""
 	return bool(frappe.db.exists(CASE, {"site": site, "status": "Dropping"}))
+
+
+def release_drop(site: str):
+	"""A Lipa Namba payment was recorded for the site, or is about to be confirmed: a drop that started but never
+	asked for the archive goes back to `Holding`, its approval kept, so the payment can be confirmed (spec 0053
+	AC-16). A Discard case has no `Holding` step, so it is cancelled. Once the archive was asked for, nothing moves.
+
+	Locks the open case whatever its status, before the caller locks the site row or the payment record, so a drop
+	that is starting waits here or is seen here."""
+	name = open_case(site)
+	if not name:
+		return
+	case = frappe.get_doc(CASE, name, for_update=True)
+	if case.status != "Dropping" or case.archive_requested_on:
+		return
+	if case.kind == DISCARD:
+		cancel(case, _("A Lipa Namba payment was recorded for the site."))
+		return
+	case.update({"status": "Holding", "drop_started_on": None, "attempts": 0})
+	case.save(ignore_permissions=True)
 
 
 # The hourly round (spec 0010 AC-1, spec 0011 AC-10)
@@ -872,7 +892,13 @@ def poll_drop(name: str):
 def archive_now(case):
 	"""Call the archive for a locked `Dropping` case with no mark. A success or an unknown outcome is marked;
 	only a clear error counts a failed drop step (spec 0011 AC-1). A Discard case asks the site once more,
-	right before the call, whether its owner has logged in (spec 0014 AC-19)."""
+	right before the call, whether its owner has logged in (spec 0014 AC-19).
+
+	The payment check is asked again here, past this job's snapshot: a payment saved while the job waited for
+	the case lock must still stop the drop (spec 0053 AC-16)."""
+	if payment_waiting(case.site, for_update=True):
+		_wait(case, PAYMENT_WAITING)
+		return
 	if case.kind == DISCARD:
 		refusal = owner_refusal(case.site)
 		if refusal:
@@ -1029,6 +1055,8 @@ def drop_refusal(case, settings) -> str | None:
 		return "the site auto renews"
 	if state["checkout_in_last_24h"]:
 		return "the site has a checkout from the last 24 hours"
+	if state["payment_waiting"]:
+		return PAYMENT_WAITING
 	return None
 
 
@@ -1189,6 +1217,8 @@ def discard_refusal(case, settings, cloud: dict) -> str | None:
 		return "the site auto renews"
 	if state["checkout_in_last_24h"]:
 		return "the site has a checkout from the last 24 hours"
+	if state["payment_waiting"]:
+		return PAYMENT_WAITING
 	if cloud.get("name") != case.site:
 		return "Frappe Cloud answered for another site"
 	if not settings.books_bench_group or cloud.get("group") != settings.books_bench_group:

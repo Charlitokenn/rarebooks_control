@@ -78,9 +78,9 @@ def note_signature_failure():
 			_("More than 20 failed signature checks this hour"),
 			[
 				_(
-					"Calls to the control site failed their signature or checksum check more than 20 times since {0}:00 UTC."
+					"Calls to the control site failed their signature check more than 20 times since {0}:00 UTC."
 				).format(utc_now().strftime("%Y-%m-%d %H")),
-				_("Check the webhook settings at ClickPesa and PayPal, and the config of the hosted sites."),
+				_("Check the webhook settings at PayPal, and the config of the hosted sites."),
 			],
 		)
 

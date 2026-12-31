@@ -1,7 +1,6 @@
-"""Test helpers for spec 0008's signed endpoints: signed requests, ClickPesa and a customer site stub."""
+"""Test helpers for spec 0008's signed endpoints: signed requests, plans and a customer site stub."""
 
 import json
-from contextlib import contextmanager
 from datetime import UTC, timedelta
 from typing import ClassVar
 from unittest.mock import patch
@@ -9,11 +8,9 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import set_request
 
-from rarebooks_control.providers import clickpesa
 from rarebooks_control.signing import SIGNATURE_HEADER, is_valid_signature, sign, utc_now
 
-CHECKSUM_KEY = "clickpesa-test-checksum-key"
-CLICKPESA_LINK = "https://checkout.clickpesa.com/pay/abc"
+PAYPAL_LINK = "https://www.sandbox.paypal.com/webapps/billing/subscriptions?ba_token=BA-1"
 
 
 def issued(offset: timedelta = timedelta()) -> str:
@@ -50,15 +47,6 @@ def answer(response, secret: str | None = None) -> dict:
 	return data
 
 
-@contextmanager
-def clickpesa_conf():
-	with patch.dict(
-		frappe.conf,
-		{"clickpesa_checksum_key": CHECKSUM_KEY, "books_ops_email": "ops@example.com"},
-	):
-		yield
-
-
 def reset_billing():
 	"""Delete every registry row, checkout, event and removal case, and commit. Webhooks and pushes commit their own work,
 	so the rows outlive a test's rollback."""
@@ -77,12 +65,13 @@ def reset_billing():
 
 
 def make_plan(**values):
+	"""A plan as `values` say, else the Lipa Namba Yearly plan."""
 	doc = {
 		"doctype": "Books Plan",
-		"provider": "ClickPesa",
+		"provider": "Lipa Namba",
 		"billing_period": "Yearly",
 		"currency": "TZS",
-		"amount": 120000,
+		"amount": 400000,
 		"label": "Yearly",
 		"enabled": 1,
 		**values,
@@ -90,38 +79,22 @@ def make_plan(**values):
 	return frappe.get_doc(doc).insert(ignore_permissions=True)
 
 
-def webhook_body(order: str, payment_id: str = "PAY1", amount="120000", event="PAYMENT RECEIVED") -> dict:
-	body = {
-		"event": event,
-		"data": {
-			"id": payment_id,
-			"status": "SUCCESS",
-			"orderReference": order,
-			"collectedAmount": amount,
-			"collectedCurrency": "TZS",
-		},
-	}
-	body["checksum"] = clickpesa.checksum(body, CHECKSUM_KEY)
-	return body
+def make_monthly_plan(**values):
+	return make_plan(**{"billing_period": "Monthly", "amount": 40000, "label": "Monthly", **values})
 
 
-def paid_item(
-	order: str,
-	payment_id="PAY1",
-	amount=120000,
-	currency="TZS",
-	status="SUCCESS",
-	created="2026-11-18T10:00:00Z",
-):
-	return {
-		"id": payment_id,
-		"status": status,
-		"orderReference": order,
-		"collectedAmount": amount,
-		"collectedCurrency": currency,
-		"createdAt": created,
-		"customer": {"customerName": "Asha", "customerPhoneNumber": "255700000000"},
-	}
+def make_paypal_plan(**values):
+	return make_plan(
+		**{
+			"provider": "PayPal",
+			"billing_period": "Monthly",
+			"currency": "USD",
+			"amount": 9,
+			"label": "Monthly",
+			"paypal_plan_id": "P-MONTHLY",
+			**values,
+		}
+	)
 
 
 class FakeResponse:

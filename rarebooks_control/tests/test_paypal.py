@@ -327,7 +327,9 @@ class IntegrationTestPayPalCheckout(PayPalCase):
 		row = self.site("pp-checkout.rarebooks.app")
 		body = checkout_body(row.name, provider="PayPal", billing_period="Monthly")
 		secret = row.get_password("control_secret")
-		data = answer(call(api.create_checkout, body, secret), secret)
+		# During the trial, whatever day this test runs on.
+		with patch("rarebooks_control.billing.utc_now", return_value=datetime(2026, 11, 20, 10)):
+			data = answer(call(api.create_checkout, body, secret), secret)
 		self.assertIn("rarebooks_control.billing.go?token=", data["checkout_url"])
 
 		[created] = self.paypal.created
@@ -338,19 +340,19 @@ class IntegrationTestPayPalCheckout(PayPalCase):
 		self.assertTrue(created["return_url"].endswith("/api/method/rarebooks_control.billing.returned"))
 		checkout = frappe.get_last_doc(CHECKOUT, filters={"site": row.name})
 		self.assertEqual(
-			(checkout.paypal_subscription_id, checkout.provider_url, checkout.order_reference),
-			("I-NEW1", APPROVE, None),
+			(checkout.paypal_subscription_id, checkout.provider_url),
+			("I-NEW1", APPROVE),
 		)
 
-	def test_a_live_subscription_refuses_another_checkout_for_either_provider(self):
+	def test_a_live_subscription_refuses_another_checkout(self):
 		# covers: AC-5
 		row = self.site("pp-live.rarebooks.app", provider="PayPal", provider_reference="I-LIVE")
 		secret = row.get_password("control_secret")
 		for status in ("ACTIVE", "APPROVED"):
 			self.paypal.put(subscription("I-LIVE", row.name, status=status))
-			for provider, period in (("PayPal", "Yearly"), ("ClickPesa", "Yearly")):
-				with self.subTest(status=status, provider=provider):
-					body = checkout_body(row.name, provider=provider, billing_period=period)
+			for period in ("Monthly", "Yearly"):
+				with self.subTest(status=status, period=period):
+					body = checkout_body(row.name, billing_period=period)
 					response = call(api.create_checkout, body, secret)
 					self.assertEqual(response.status_code, 409)
 					self.assertEqual(answer(response, secret), {"refusal": "already_subscribed"})
@@ -607,6 +609,38 @@ class IntegrationTestPayPalWebhook(PayPalCase):
 		self.assertEqual(data, {"result": "applied"})
 		self.assertEqual(self.paypal.cancelled, ["I-YOUNG"])
 		self.assertEqual(self.state(row.name), (None, "PayPal", "Monthly", 1, "I-OLD"))
+
+	def test_the_webhook_body_is_never_trusted(self):
+		# covers: AC-9 (the subscription read decides, not the body; ported from the Tanzanian gateway, spec 0053 AC-19)
+		row = self.site("pp-body.rarebooks.app")
+		checkout = make_paypal_checkout(row.name, "I-BODY", self.monthly)
+		self.paypal.put(subscription("I-BODY", row.name, status="APPROVAL_PENDING"))
+		sale = {"billing_agreement_id": "I-BODY", "amount": {"total": "9.00"}, "state": "completed"}
+		_, data, _ = self.deliver(event_body("PAYMENT.SALE.COMPLETED", sale))
+		self.assertEqual(data, {"result": "ignored"})
+		self.assertEqual(self.state(row.name), (None, None, None, 0, None))
+		self.assertEqual(frappe.db.get_value(CHECKOUT, checkout, "status"), "Created")
+
+	def test_an_exempt_site_payment_is_applied(self):
+		# covers: AC-17
+		row = self.site("pp-exempt.rarebooks.app", exempt=1)
+		make_paypal_checkout(row.name, "I-EXEMPT", self.monthly)
+		self.paypal.put(
+			subscription(
+				"I-EXEMPT",
+				row.name,
+				paid=("2026-12-09T10:00:00Z", "9.00"),
+				next_billing="2027-01-09T10:00:00Z",
+			)
+		)
+		_, data, sendmail = self.deliver(
+			event_body("PAYMENT.SALE.COMPLETED", {"billing_agreement_id": "I-EXEMPT"})
+		)
+		self.assertEqual(data, {"result": "applied"})
+		self.assertEqual(self.state(row.name)[0], "2027-01-09")
+		# The only email is the owner's receipt (AC-19).
+		sendmail.assert_called_once()
+		self.assertEqual(sendmail.call_args.kwargs["recipients"], ["owner@example.com"])
 
 	def test_no_checkout_an_unknown_site_or_a_removed_one_is_unknown(self):
 		# covers: AC-11, AC-17

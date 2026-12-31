@@ -1,7 +1,8 @@
 // Copyright (c) 2026, RareBooks and contributors
 // For license information, please see license.txt
 
-// Spec 0034: Confirm and Reject for a Billing Manager, while the status allows them.
+// Spec 0034: Confirm and Reject for a Billing Manager, while the status allows them. Spec 0053: the billing period
+// and months, which the server prices again on save.
 frappe.ui.form.on("Books Lipa Namba Payment", {
 	refresh(frm) {
 		if (frm.is_new() || !frappe.user.has_role("Billing Manager")) {
@@ -14,9 +15,43 @@ frappe.ui.form.on("Books Lipa Namba Payment", {
 			frm.add_custom_button(__("Reject"), () => reject_payment(frm));
 		}
 	},
+	billing_period(frm) {
+		// The server sets the same months (spec 0053 AC-8).
+		frm.set_value("months", frm.doc.billing_period === "Yearly" ? 12 : 1);
+	},
 });
 
+// "105,000" as the number the server reads, or null when it isn't whole shillings.
+function whole_amount(text) {
+	const plain = String(text || "").replace(/[,\s]/g, "");
+	return /^\d+(\.0+)?$/.test(plain) ? Number(plain) : null;
+}
+
+function show_amount_check(dialog, record) {
+	const amount = whole_amount(dialog.get_value("amount_received"));
+	const differs = amount !== null && amount !== Number(record.amount_expected);
+	dialog.set_df_property("difference_reason", "hidden", differs ? 0 : 1);
+	dialog.set_df_property("difference_reason", "reqd", differs ? 1 : 0);
+	const field = dialog.get_field("difference");
+	if (!differs) {
+		field.$wrapper.empty();
+		return;
+	}
+	const line = __("Received {0}, but {1} is expected. Write why you confirm it anyway.", [
+		format_currency(amount, record.currency, 0),
+		format_currency(record.amount_expected, record.currency, 0),
+	]);
+	field.$wrapper.html(`<p class="text-warning">${frappe.utils.escape_html(line)}</p>`);
+}
+
 async function confirm_payment(frm) {
+	if (frm.is_dirty()) {
+		frappe.msgprint(__("Save your changes first, then confirm."));
+		return;
+	}
+	// Another tab may have changed the period or the months, and so the expected amount (spec 0053 AC-9).
+	await frm.reload_doc();
+	const record = frm.doc;
 	// The statement time is read in the shop's own time zone, as the server does (spec 0034, spec 0035 AC-13).
 	const { message: site } = await frappe.db.get_value("Books Hosted Site", frm.doc.site, "time_zone");
 	const time_zone = (site && site.time_zone) || "Africa/Dar_es_Salaam";
@@ -27,8 +62,16 @@ async function confirm_payment(frm) {
 				fieldname: "amount_received",
 				fieldtype: "Data",
 				label: __("Amount received (TZS)"),
-				description: __("Expected {0}", [format_currency(frm.doc.amount_expected, frm.doc.currency, 0)]),
+				description: __("Expected {0}", [format_currency(record.amount_expected, record.currency, 0)]),
 				reqd: 1,
+				change: () => show_amount_check(dialog, record),
+			},
+			{ fieldname: "difference", fieldtype: "HTML" },
+			{
+				fieldname: "difference_reason",
+				fieldtype: "Small Text",
+				label: __("Reason for the different amount"),
+				hidden: 1,
 			},
 			{
 				// Spec 0035 AC-13: plain text, so the browser sends exactly what was typed. A Datetime control
@@ -50,6 +93,7 @@ async function confirm_payment(frm) {
 					name: frm.doc.name,
 					amount_received: values.amount_received,
 					paid_on: values.paid_on.trim(),
+					difference_reason: values.difference_reason || null,
 				})
 				.then((result) => {
 					dialog.hide();

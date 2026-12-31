@@ -62,7 +62,7 @@ class IntegrationTestManualEdit(OperatorToolsTestCase):
 		self.queue_push.reset_mock()
 		frappe.set_user(BILLING_MANAGER)
 		doc = frappe.get_doc(SITE, row.name)
-		doc.update({"paid_until": "2027-06-30", "provider": "ClickPesa", "billing_period": "Yearly"})
+		doc.update({"paid_until": "2027-06-30", "provider": "Lipa Namba", "billing_period": "Yearly"})
 		doc.save(ignore_version=False)
 		frappe.set_user("Administrator")
 
@@ -71,14 +71,15 @@ class IntegrationTestManualEdit(OperatorToolsTestCase):
 		self.queue_push.assert_called_once_with(row.name)
 		self.assertTrue(frappe.db.exists("Version", {"ref_doctype": SITE, "docname": row.name}))
 
-	def test_clickpesa_with_a_monthly_period_is_refused(self):
-		# covers: AC-14
+	def test_lipa_namba_is_billed_monthly_or_yearly(self):
+		# covers: AC-14, spec 0053 AC-12 (the yearly only rule is gone)
 		row = make_site("monthly.rarebooks.app")
 		frappe.set_user(BILLING_MANAGER)
-		doc = frappe.get_doc(SITE, row.name)
-		doc.update({"provider": "ClickPesa", "billing_period": "Monthly"})
-		with self.assertRaises(frappe.ValidationError):
+		for period in ("Monthly", "Yearly"):
+			doc = frappe.get_doc(SITE, row.name)
+			doc.update({"provider": "Lipa Namba", "billing_period": period})
 			doc.save()
+			self.assertEqual(frappe.db.get_value(SITE, row.name, "billing_period"), period)
 
 	def test_provider_reference_changes_only_with_the_provider(self):
 		# covers: AC-14
@@ -90,9 +91,9 @@ class IntegrationTestManualEdit(OperatorToolsTestCase):
 			doc.save()
 
 		doc = frappe.get_doc(SITE, row.name)
-		doc.update({"provider": "ClickPesa", "billing_period": "Yearly", "provider_reference": "RB00000001"})
+		doc.update({"provider": "Lipa Namba", "billing_period": "Yearly", "provider_reference": "QAB12CD34E"})
 		doc.save()
-		self.assertEqual(frappe.db.get_value(SITE, row.name, "provider_reference"), "RB00000001")
+		self.assertEqual(frappe.db.get_value(SITE, row.name, "provider_reference"), "QAB12CD34E")
 
 	def test_the_control_sites_own_writes_may_set_the_reference(self):
 		# AC-9: a payment adopts a new PayPal subscription id with the provider unchanged.
@@ -150,13 +151,13 @@ class IntegrationTestSignatureFailureAlert(OperatorToolsTestCase):
 			self.assertEqual(call(api.get_state, site_body(row.name), "wrong-secret").status_code, 401)
 			self.assertEqual(len(ops_emails(self.sendmail)), 0 if count < 21 else 1, count)
 
-	def test_webhook_checksum_failures_count_too(self):
+	def test_webhook_verify_failures_count_too(self):
 		# covers: AC-22, AC-7
 		from rarebooks_control import webhooks
 
-		with patch.dict(frappe.conf, {"clickpesa_checksum_key": "key"}):
+		with patch("rarebooks_control.providers.paypal.is_verified_webhook", return_value=False):
 			for _ in range(21):
-				response = call(webhooks.clickpesa, {"event": "PAYMENT RECEIVED", "checksum": "bad"})
+				response = call(webhooks.paypal, {"id": "WH-FORGED", "event_type": "PAYMENT.SALE.COMPLETED"})
 				self.assertEqual(response.status_code, 401)
 		self.assertEqual(len(ops_emails(self.sendmail)), 1)
 

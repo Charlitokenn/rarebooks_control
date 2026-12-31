@@ -17,7 +17,7 @@ from frappe.utils import get_datetime, getdate
 from rarebooks_control import attribution
 from rarebooks_control.providers import posthog
 from rarebooks_control.signing import utc_now
-from rarebooks_control.state import site_date
+from rarebooks_control.state import GRACE_DAYS, site_date
 
 SITE = "Books Hosted Site"
 # The marketing site's anonymous id, as posthog-js writes it (AC-17). Matched whole with `fullmatch`,
@@ -27,6 +27,8 @@ DISTINCT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 NAMESPACE = uuid.UUID("4f1c2b8e-2a7d-5e43-9b0a-27c0e5d6a1f3")
 # Room for a late PayPal renewal before a lapse counts (AC-15).
 LAPSE_DAYS = 3
+# Paying by hand during grace is normal for Lipa Namba, so a lapse counts from the first day after it (spec 0053).
+LIPA_LAPSE_DAYS = GRACE_DAYS + 1
 CENT = Decimal("0.01")
 
 
@@ -150,7 +152,7 @@ def amount_text(amount, currency: str | None) -> str | None:
 
 def daily():
 	"""The date events of AC-15, once a day: trials that ended yesterday unpaid, and paid periods that ended 3
-	days ago, each in the site's own zone. Unclaimed pool sites and exempt sites are left out. One site failing
+	days ago (8 for Lipa Namba), each in the site's own zone. Unclaimed pool sites and exempt sites are left out. One site failing
 	skips only that site."""
 	if not posthog.is_configured():
 		return
@@ -175,7 +177,8 @@ def _daily_events(site, now: datetime):
 		and getdate(site.trial_ends_on) == today - timedelta(days=1)
 	):
 		queue_event("trial_ended_unpaid", site=site, moment=now, local_date=today)
-	if site.paid_until and getdate(site.paid_until) == today - timedelta(days=LAPSE_DAYS):
+	lapse_days = LIPA_LAPSE_DAYS if site.provider == "Lipa Namba" else LAPSE_DAYS
+	if site.paid_until and getdate(site.paid_until) == today - timedelta(days=lapse_days):
 		queue_event("subscription_lapsed", site=site, moment=now, local_date=today)
 
 

@@ -12,16 +12,13 @@ from frappe.translate import clear_cache as clear_translations
 from frappe.utils import set_request
 
 from rarebooks_control import billing, push, reconcile, webhooks
-from rarebooks_control.providers.clickpesa import ClickPesaError
+from rarebooks_control.providers.paypal import PayPalError
 from rarebooks_control.signing import utc_now
 from rarebooks_control.tests.control import (
 	CustomerStub,
 	call,
-	clickpesa_conf,
-	make_plan,
-	paid_item,
+	make_paypal_plan,
 	reset_billing,
-	webhook_body,
 )
 from rarebooks_control.tests.data_model import make_site
 from rarebooks_control.tests.test_paypal import (
@@ -38,27 +35,6 @@ EVENT = "Books Payment Event"
 OPS = "ops@example.com"
 OWNER = "owner@example.com"
 RETURN_URL = "https://{site}/books/subscription?checkout=returned"
-
-
-def make_clickpesa_checkout(site: str, plan: str, token: str = "tok", status="Created") -> str:
-	checkout = frappe.new_doc(CHECKOUT)
-	checkout.update(
-		{
-			"site": site,
-			"plan": plan,
-			"provider": "ClickPesa",
-			"billing_period": "Yearly",
-			"amount": 120000,
-			"currency": "TZS",
-			"provider_url": "https://checkout.clickpesa.com/pay/abc",
-			"return_url": RETURN_URL.format(site=site),
-			"token_hash": billing_token_hash(token),
-			"status": status,
-		}
-	)
-	checkout.set_new_name()
-	checkout.order_reference = billing.order_reference(checkout.name)
-	return checkout.insert(ignore_permissions=True).name
 
 
 def billing_token_hash(token: str) -> str:
@@ -84,15 +60,7 @@ class BillingCase(IntegrationTestCase):
 	def setUp(self):
 		reset_billing()
 		frappe.db.delete("Books Plan")
-		self.clickpesa_plan = make_plan(label="Yearly plan").name
-		self.monthly = make_plan(
-			provider="PayPal",
-			billing_period="Monthly",
-			currency="USD",
-			amount=9,
-			label="Monthly plan",
-			paypal_plan_id=MONTHLY_PLAN,
-		).name
+		self.monthly = make_paypal_plan(label="Monthly plan", paypal_plan_id=MONTHLY_PLAN).name
 		self.paypal = FakePayPal()
 		for target, fake in (
 			("get_subscription", self.paypal.get),
@@ -104,8 +72,7 @@ class BillingCase(IntegrationTestCase):
 		self.queue_push = self.start(patch("rarebooks_control.push.queue_push"))
 		self.sendmail = self.start(patch("frappe.sendmail"))
 		self.start(patch("rarebooks_control.providers.paypal.is_verified_webhook", return_value=True))
-		self.payments = self.start(patch("rarebooks_control.providers.clickpesa.payments", return_value=[]))
-		self.start(clickpesa_conf())
+		self.start(patch.dict(frappe.conf, {"books_ops_email": OPS}))
 		frappe.db.after_commit.reset()
 
 	def sent_at_once(self) -> bool:
@@ -114,11 +81,20 @@ class BillingCase(IntegrationTestCase):
 		return self.sendmail.return_value.send.called
 
 	def start(self, patcher):
-		value = patcher.start() if hasattr(patcher, "start") else patcher.__enter__()
-		self.addCleanup(
-			patcher.stop if hasattr(patcher, "stop") else lambda: patcher.__exit__(None, None, None)
-		)
+		value = patcher.start()
+		self.addCleanup(patcher.stop)
 		return value
+
+	def paid(self, subscription_id: str, site: str):
+		"""PayPal has taken the first monthly payment, which pays the site until 9 January 2027."""
+		self.paypal.put(
+			subscription(
+				subscription_id,
+				site,
+				paid=("2026-12-09T10:00:00Z", "9.00"),
+				next_billing="2027-01-09T10:00:00Z",
+			)
+		)
 
 	def site(self, name: str, **values):
 		values = {"trial_ends_on": "2026-12-08", "time_zone": "Africa/Dar_es_Salaam", **values}
@@ -214,16 +190,16 @@ class IntegrationTestReturnPage(BillingCase):
 		self.assertEqual(row.state_version, 1)
 		later.assert_not_called()
 
-	def test_a_clickpesa_return_finds_the_checkout_by_its_cookie(self):
+	def test_a_return_with_no_subscription_id_finds_the_checkout_by_its_cookie(self):
 		# covers: AC-12, AC-6
-		row = self.site("cp-return.rarebooks.app")
-		checkout = make_clickpesa_checkout(row.name, self.clickpesa_plan, token="cookie-token")
-		order = frappe.db.get_value(CHECKOUT, checkout, "order_reference")
-		self.payments.return_value = [paid_item(order)]
+		row = self.site("pp-cookie.rarebooks.app")
+		checkout = make_paypal_checkout(row.name, "I-COOKIE", self.monthly)
+		frappe.db.set_value(CHECKOUT, checkout, "token_hash", billing_token_hash("cookie-token"))
+		self.paid("I-COOKIE", row.name)
 		response = visit_return(cookie="cookie-token")
 		self.assertEqual((response.status_code, response.location), (302, RETURN_URL.format(site=row.name)))
 		self.assertEqual(frappe.db.get_value(CHECKOUT, checkout, "status"), "Paid")
-		self.assertEqual(str(frappe.db.get_value(SITE, row.name, "paid_until")), "2027-12-08")
+		self.assertEqual(str(frappe.db.get_value(SITE, row.name, "paid_until")), "2027-01-09")
 
 	def test_no_checkout_shows_the_close_page(self):
 		# covers: AC-12
@@ -237,70 +213,74 @@ class IntegrationTestReturnPage(BillingCase):
 
 	def test_a_provider_outage_still_sends_the_payer_back(self):
 		# covers: AC-12
-		row = self.site("cp-down.rarebooks.app")
-		make_clickpesa_checkout(row.name, self.clickpesa_plan, token="down-token")
-		self.payments.side_effect = ClickPesaError("timeout")
+		row = self.site("pp-down.rarebooks.app")
+		make_paypal_checkout(row.name, "I-DOWN", self.monthly)
+		self.paypal.error = PayPalError("timeout")
+		# The failed read rolls back, so the shop is saved first, as it is before a payer returns.
+		frappe.db.commit()
 		with patch("rarebooks_control.billing.frappe.log_error"):
-			response = visit_return(cookie="down-token")
-		self.assertEqual(response.status_code, 302)
+			response = visit_return(subscription_id="I-DOWN")
+		self.assertEqual((response.status_code, response.location), (302, RETURN_URL.format(site=row.name)))
 		self.assertIsNone(frappe.db.get_value(SITE, row.name, "paid_until"))
 
 
 class IntegrationTestReconcile(BillingCase):
-	def test_the_hourly_job_finds_a_missed_clickpesa_webhook_once(self):
+	def test_the_daily_job_finds_a_missed_webhook_once(self):
 		# covers: AC-16
-		row = self.site("cp-missed.rarebooks.app")
-		checkout = make_clickpesa_checkout(row.name, self.clickpesa_plan)
-		order = frappe.db.get_value(CHECKOUT, checkout, "order_reference")
-		self.payments.return_value = [paid_item(order)]
-		reconcile.hourly()
+		row = self.site("pp-missed.rarebooks.app")
+		checkout = make_paypal_checkout(row.name, "I-MISSED", self.monthly)
+		self.paid("I-MISSED", row.name)
+		reconcile.reconcile_paypal()
 		self.assertEqual(frappe.db.get_value(CHECKOUT, checkout, "status"), "Paid")
-		self.assertEqual(str(frappe.db.get_value(SITE, row.name, "paid_until")), "2027-12-08")
-		self.assertEqual(
-			frappe.db.get_value(EVENT, {"event_id": f"confirm:{checkout}:SUCCESS"}, "outcome"), "Applied"
-		)
+		self.assertEqual(str(frappe.db.get_value(SITE, row.name, "paid_until")), "2027-01-09")
+		event_id = "confirm:I-MISSED:ACTIVE:2027-01-09T10:00:00Z"
+		self.assertEqual(frappe.db.get_value(EVENT, {"event_id": event_id}, "outcome"), "Applied")
 
-		# A later webhook for the same payment, and the next hourly run, change nothing more.
-		with clickpesa_conf():
-			call(webhooks.clickpesa, webhook_body(order))
-		reconcile.hourly()
+		# A later webhook for the same payment, and the next run, change nothing more.
+		call(webhooks.paypal, event_body("PAYMENT.SALE.COMPLETED", {"billing_agreement_id": "I-MISSED"}))
+		reconcile.reconcile_paypal()
 		self.assertEqual(frappe.db.get_value(SITE, row.name, "state_version"), 1)
 		self.assertEqual(len(emails_to(self.sendmail, OWNER)), 1)
 
 	def test_an_old_checkout_expires_and_a_late_payment_still_counts(self):
 		# covers: AC-16
-		row = self.site("cp-late.rarebooks.app")
-		checkout = make_clickpesa_checkout(row.name, self.clickpesa_plan)
+		row = self.site("pp-late.rarebooks.app")
+		checkout = make_paypal_checkout(row.name, "I-LATE", self.monthly)
 		frappe.db.set_value(CHECKOUT, checkout, "creation", frappe.utils.now_datetime() - timedelta(hours=30))
-		reconcile.expire_checkouts()
+		reconcile.hourly()
 		self.assertEqual(frappe.db.get_value(CHECKOUT, checkout, "status"), "Expired")
 
-		order = frappe.db.get_value(CHECKOUT, checkout, "order_reference")
-		self.payments.return_value = [paid_item(order)]
-		reconcile.reconcile_clickpesa()
+		self.paid("I-LATE", row.name)
+		reconcile.reconcile_paypal()
 		self.assertEqual(frappe.db.get_value(CHECKOUT, checkout, "status"), "Paid")
-		self.assertEqual(str(frappe.db.get_value(SITE, row.name, "paid_until")), "2027-12-08")
+		self.assertEqual(str(frappe.db.get_value(SITE, row.name, "paid_until")), "2027-01-09")
 
 	def test_old_checkouts_are_left_alone_and_one_failure_does_not_stop_the_run(self):
 		# covers: AC-16
-		old = self.site("cp-old.rarebooks.app")
-		stale = make_clickpesa_checkout(old.name, self.clickpesa_plan, token="old")
-		frappe.db.set_value(CHECKOUT, stale, "creation", frappe.utils.now_datetime() - timedelta(hours=50))
-		failing = self.site("cp-fail.rarebooks.app")
-		make_clickpesa_checkout(failing.name, self.clickpesa_plan, token="fail")
-		ok = self.site("cp-ok.rarebooks.app")
-		good = make_clickpesa_checkout(ok.name, self.clickpesa_plan, token="ok")
+		old = self.site("pp-old.rarebooks.app")
+		stale = make_paypal_checkout(old.name, "I-STALE", self.monthly)
+		frappe.db.set_value(CHECKOUT, stale, "creation", frappe.utils.now_datetime() - timedelta(days=8))
+		self.paid("I-STALE", old.name)
+		failing = self.site("pp-fail.rarebooks.app")
+		make_paypal_checkout(failing.name, "I-FAIL", self.monthly)
+		ok = self.site("pp-ok.rarebooks.app")
+		good = make_paypal_checkout(ok.name, "I-OK", self.monthly)
+		self.paid("I-OK", ok.name)
+		frappe.db.commit()
 
-		def payments(order):
-			if order == frappe.db.get_value(CHECKOUT, good, "order_reference"):
-				return [paid_item(order)]
-			raise ClickPesaError("timeout")
+		def read(subscription_id):
+			if subscription_id == "I-FAIL":
+				raise PayPalError("timeout")
+			return self.paypal.get(subscription_id)
 
-		self.payments.side_effect = payments
-		with patch("rarebooks_control.reconcile.frappe.log_error") as log_error:
-			reconcile.reconcile_clickpesa()
+		with (
+			patch("rarebooks_control.providers.paypal.get_subscription", read),
+			patch("rarebooks_control.reconcile.frappe.log_error") as log_error,
+		):
+			reconcile.reconcile_paypal()
 		self.assertEqual(log_error.call_count, 1)
 		self.assertEqual(frappe.db.get_value(CHECKOUT, good, "status"), "Paid")
+		self.assertEqual(frappe.db.get_value(CHECKOUT, stale, "status"), "Created")
 
 	def test_the_daily_job_applies_a_missed_paypal_renewal(self):
 		# covers: AC-16
@@ -334,26 +314,23 @@ class IntegrationTestReceipts(BillingCase):
 		super().setUp()
 		clear_translations()
 
-	def pay_clickpesa(self, site: str, **values):
+	def pay(self, site: str, **values):
 		row = self.site(site, company_name="Duka la Mama", **values)
-		checkout = make_clickpesa_checkout(row.name, self.clickpesa_plan)
-		order = frappe.db.get_value(CHECKOUT, checkout, "order_reference")
-		self.payments.return_value = [paid_item(order)]
-		with clickpesa_conf():
-			call(webhooks.clickpesa, webhook_body(order))
-		return order
+		make_paypal_checkout(row.name, "I-RECEIPT", self.monthly)
+		self.paid("I-RECEIPT", row.name)
+		call(webhooks.paypal, event_body("PAYMENT.SALE.COMPLETED", {"billing_agreement_id": "I-RECEIPT"}))
 
 	def test_a_swahili_site_gets_one_swahili_receipt(self):
 		# covers: AC-19
-		order = self.pay_clickpesa("sw-receipt.rarebooks.app", language="sw")
+		self.pay("sw-receipt.rarebooks.app", language="sw")
 		[email] = emails_to(self.sendmail, OWNER)
 		self.assertEqual(email["subject"], "Malipo yamepokelewa kwa Duka la Mama")
 		for text in (
-			"Mpango: Yearly plan",
-			"Kiasi: 120000 TZS",
-			"Kipindi cha malipo: Kila mwaka",
-			"Imelipiwa hadi: 2027-12-08",
-			f"Kumbukumbu: {order}",
+			"Mpango: Monthly plan",
+			"Kiasi: 9.00 USD",
+			"Kipindi cha malipo: Kila mwezi",
+			"Imelipiwa hadi: 2027-01-09",
+			"Kumbukumbu: I-RECEIPT",
 			"Risiti hii si ankara ya kodi.",
 		):
 			self.assertIn(text, email["message"])
@@ -365,10 +342,12 @@ class IntegrationTestReceipts(BillingCase):
 			with self.subTest(language=language):
 				reset_billing()
 				self.sendmail.reset_mock()
-				self.pay_clickpesa(f"en-receipt-{language}.rarebooks.app", language=language)
+				self.pay(f"en-receipt-{language}.rarebooks.app", language=language)
 				[email] = emails_to(self.sendmail, OWNER)
 				self.assertEqual(email["subject"], "Payment received for Duka la Mama")
-				self.assertIn("Billing period: Yearly", email["message"])
+				self.assertIn("Billing period: Monthly", email["message"])
+				# The months line is only for a payment by the period (spec 0053 AC-12).
+				self.assertNotIn("Months paid", email["message"])
 				self.assertIn("This receipt is not a tax invoice.", email["message"])
 
 	def test_a_payment_that_moves_nothing_sends_no_receipt(self):
@@ -437,9 +416,10 @@ class IntegrationTestBillingState(BillingCase):
 				"exempt": 0,
 				"auto_renews": 1,
 				"checkout_in_last_24h": False,
+				"payment_waiting": False,
 			},
 		)
-		checkout = make_clickpesa_checkout(row.name, self.clickpesa_plan)
+		checkout = make_paypal_checkout(row.name, "I-STATE", self.monthly)
 		self.assertTrue(billing.billing_state(row.name)["checkout_in_last_24h"])
 
 		frappe.db.set_value(CHECKOUT, checkout, "creation", frappe.utils.now_datetime() - timedelta(hours=30))

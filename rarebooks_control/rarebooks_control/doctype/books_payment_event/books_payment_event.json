@@ -37,7 +37,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Provider",
-   "options": "ClickPesa\nPayPal\nLipa Namba",
+   "options": "PayPal\nLipa Namba",
    "read_only": 1,
    "reqd": 1
   },
@@ -119,7 +119,7 @@
  "index_web_pages_for_search": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-11-18 21:06:44.710543",
+ "modified": "2026-12-31 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Rarebooks Control",
  "name": "Books Payment Event",

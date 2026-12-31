@@ -14,7 +14,12 @@ from frappe.tests import IntegrationTestCase
 import rarebooks_control
 from rarebooks_control import analytics, billing, onboarding, removal
 from rarebooks_control.providers import posthog
-from rarebooks_control.tests.control import make_plan, reset_billing
+from rarebooks_control.tests.control import (
+	make_monthly_plan,
+	make_paypal_plan,
+	make_plan,
+	reset_billing,
+)
 from rarebooks_control.tests.data_model import make_site
 from rarebooks_control.tests.test_onboarding import ASK, CLERK, OnboardingTestCase
 
@@ -24,6 +29,7 @@ SEND = "rarebooks_control.analytics.send_batch"
 NOW = datetime(2026, 11, 28, 12, 0, 0, 123000)
 MARKETING_ID = "019a0000-0000-7000-8000-000000000abc"
 OWNER = "owner@example.com"
+CREATE_SUBSCRIPTION = "rarebooks_control.providers.paypal.create_subscription"
 
 
 def posthog_key(value=KEY):
@@ -94,7 +100,6 @@ class AnalyticsTestCase(IntegrationTestCase):
 				"currency": plan.currency,
 				"return_url": "https://asha.rarebooks.cc/books",
 				"status": "Created",
-				"order_reference": "RB00000001",
 				"token_hash": frappe.generate_hash(),
 				**values,
 			}
@@ -226,28 +231,28 @@ class TestAfterCommit(IntegrationTestCase):
 
 
 class TestCallSites(AnalyticsTestCase):
-	# covers: AC-14, AC-16
-	def test_payment_confirmed_from_clickpesa_with_is_renewal(self):
-		plan = make_plan()
+	def test_payment_confirmed_from_lipa_namba_with_is_renewal_and_months(self):
+		# covers: AC-14, AC-16, spec 0053 AC-12 (the months, never sent for PayPal)
+		plan = make_monthly_plan()
 		row = make_site(
 			"asha.rarebooks.cc", trial_ends_on=date(2026, 12, 12), time_zone="Africa/Dar_es_Salaam"
 		)
-		payment = {
-			"collectedAmount": "120000",
-			"collectedCurrency": "TZS",
-			"createdAt": "2026-11-28T09:00:00Z",
-		}
-		billing.apply_clickpesa(row, self.checkout(row, plan), payment)
-		billing.apply_clickpesa(
-			row,
-			self.checkout(row, plan, order_reference="RB00000002"),
-			{**payment, "createdAt": "2027-11-20T09:00:00Z"},
-		)
+		self.pay(row, plan, "QAB12CD34E", datetime(2026, 11, 28, 9))
+		self.pay(row, plan, "QAB12CD34F", datetime(2027, 3, 2, 9))
 
 		first, second = self.batches("payment_confirmed")
 		self.assertEqual(
-			{key: first[0]["properties"][key] for key in ("provider", "plan", "billing_period", "currency")},
-			{"provider": "ClickPesa", "plan": plan.name, "billing_period": "Yearly", "currency": "TZS"},
+			{
+				key: first[0]["properties"][key]
+				for key in ("provider", "plan", "billing_period", "currency", "months")
+			},
+			{
+				"provider": "Lipa Namba",
+				"plan": plan.name,
+				"billing_period": "Monthly",
+				"currency": "TZS",
+				"months": 3,
+			},
 		)
 		self.assertEqual(first[0]["properties"]["amount"], "120000")
 		self.assertIs(first[0]["properties"]["is_renewal"], False)
@@ -255,6 +260,11 @@ class TestCallSites(AnalyticsTestCase):
 		# `$group_set` holds the new paid_until.
 		self.assertEqual(first[1]["properties"]["$group_set"]["phase"], "paid")
 		self.assertIsNotNone(first[1]["properties"]["$group_set"]["paid_until"])
+
+	def pay(self, row, plan, reference, paid_on):
+		billing.apply_paid_period(
+			row, "Lipa Namba", reference, paid_on, plan.name, 3, Decimal("120000"), "TZS"
+		)
 
 	# covers: AC-14
 	def test_payment_confirmed_and_auto_renew_ended_from_paypal(self):
@@ -267,7 +277,7 @@ class TestCallSites(AnalyticsTestCase):
 			paypal_plan_id="P-TEST",
 		)
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		checkout = self.checkout(row, plan, order_reference=None)
+		checkout = self.checkout(row, plan)
 		subscription = {"id": "I-1", "status": "ACTIVE", "billing_info": {}}
 		payment = {"time": datetime(2026, 11, 28, 9), "amount": Decimal("9.995"), "currency": "USD"}
 		billing.apply_paypal(row, subscription, plan, payment, checkout)
@@ -282,21 +292,21 @@ class TestCallSites(AnalyticsTestCase):
 
 	# covers: AC-14
 	def test_checkout_started_after_the_link_call(self):
-		plan = make_plan()
+		plan = make_paypal_plan(billing_period="Yearly", amount=90, label="Yearly")
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		with patch("rarebooks_control.providers.clickpesa.create_checkout_link", return_value="https://pay"):
+		with patch(CREATE_SUBSCRIPTION, return_value=("I-NEW1", "https://pay")):
 			billing.new_checkout(row, plan, "https://asha.rarebooks.cc/books", "hash")
 		[batch] = self.batches("checkout_started")
 		self.assertEqual(
 			{key: batch[0]["properties"][key] for key in ("provider", "plan", "billing_period")},
-			{"provider": "ClickPesa", "plan": plan.name, "billing_period": "Yearly"},
+			{"provider": "PayPal", "plan": plan.name, "billing_period": "Yearly"},
 		)
 
 	# covers: AC-14
 	def test_a_failed_link_call_sends_no_checkout_started(self):
-		plan = make_plan()
+		plan = make_paypal_plan()
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		with patch("rarebooks_control.providers.clickpesa.create_checkout_link", side_effect=RuntimeError):
+		with patch(CREATE_SUBSCRIPTION, side_effect=RuntimeError):
 			with self.assertRaises(RuntimeError):
 				billing.new_checkout(row, plan, "https://asha.rarebooks.cc/books", "hash")
 		self.assertEqual(self.batches("checkout_started"), [])
@@ -392,7 +402,7 @@ class TestMoreCallSites(AnalyticsTestCase):
 			paypal_plan_id="P-TEST",
 		)
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		checkout = self.checkout(row, plan, order_reference=None)
+		checkout = self.checkout(row, plan)
 		subscription = {"id": "I-1", "status": "ACTIVE", "billing_info": {}}
 		for moment in (datetime(2026, 11, 28, 9), datetime(2026, 12, 28, 9)):
 			payment = {"time": moment, "amount": Decimal("10.00"), "currency": "USD"}
@@ -414,7 +424,7 @@ class TestMoreCallSites(AnalyticsTestCase):
 			paypal_plan_id="P-TEST",
 		)
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		checkout = self.checkout(row, plan, order_reference=None)
+		checkout = self.checkout(row, plan)
 		for status in ("ACTIVE", "SUSPENDED", "CANCELLED"):
 			billing.apply_paypal(
 				row, {"id": "I-1", "status": status, "billing_info": {}}, plan, None, checkout
@@ -435,6 +445,16 @@ class TestDaily(AnalyticsTestCase):
 		self.site("la", time_zone="America/Los_Angeles", trial_ends_on=date(2026, 11, 27))
 		self.site("paid", time_zone="UTC", trial_ends_on=date(2026, 11, 27), paid_until=date(2027, 11, 27))
 		self.site("lapsed", time_zone="UTC", trial_ends_on=date(2026, 1, 1), paid_until=date(2026, 11, 25))
+		# Spec 0053: paying by hand in grace is normal for Lipa Namba, so it lapses on day 8, not day 3.
+		for label, paid_until in (("lipa-3", date(2026, 11, 25)), ("lipa-8", date(2026, 11, 20))):
+			self.site(
+				label,
+				time_zone="UTC",
+				trial_ends_on=date(2026, 1, 1),
+				paid_until=paid_until,
+				provider="Lipa Namba",
+				billing_period="Monthly",
+			)
 		self.site("pool", time_zone="UTC", trial_ends_on=date(2026, 11, 27), pool_status="Ready")
 		self.site("claimed", time_zone="UTC", trial_ends_on=date(2026, 11, 27), pool_status="Claimed")
 		self.site("exempt", time_zone="UTC", trial_ends_on=date(2026, 11, 27), exempt=1)
@@ -448,7 +468,9 @@ class TestDaily(AnalyticsTestCase):
 
 		ended = ["claimed.rarebooks.cc", "dar.rarebooks.cc", "la.rarebooks.cc"]
 		self.assertEqual(sorted(set(sites("trial_ended_unpaid"))), ended)
-		self.assertEqual(sorted(set(sites("subscription_lapsed"))), ["lapsed.rarebooks.cc"])
+		self.assertEqual(
+			sorted(set(sites("subscription_lapsed"))), ["lapsed.rarebooks.cc", "lipa-8.rarebooks.cc"]
+		)
 		# A second run the same day builds the same uuids, so PostHog and the job id drop it.
 		uuids = [batch[0]["uuid"] for batch in self.batches("trial_ended_unpaid")]
 		self.assertEqual(len(set(uuids)), len(ended))
@@ -456,24 +478,6 @@ class TestDaily(AnalyticsTestCase):
 
 class TestVerifyGaps(AnalyticsTestCase):
 	"""Value sourcing rows of verify.md that were still open (spec 0027 AC-13 to AC-15)."""
-
-	# covers: AC-13 (uuid: a replayed webhook gives the same uuid)
-	def test_a_replayed_clickpesa_payment_gives_the_same_uuid(self):
-		plan = make_plan()
-		row = make_site("asha.rarebooks.cc", time_zone="Africa/Dar_es_Salaam")
-		checkout = self.checkout(row, plan)
-		payment = {
-			"collectedAmount": "120000",
-			"collectedCurrency": "TZS",
-			"createdAt": "2026-11-28T09:00:00Z",
-		}
-		billing.apply_clickpesa(row, checkout, payment)
-		billing.apply_clickpesa(row, checkout, payment)
-
-		uuids = {batch[0]["uuid"] for batch in self.batches("payment_confirmed")}
-		self.assertEqual(len(uuids), 1)
-		[(_method, kwargs), *_] = [job for job in self.jobs if job[0] == SEND]
-		self.assertEqual(kwargs["job_id"], f"posthog:{uuids.pop()}")
 
 	# covers: AC-13 (uuid: a replayed webhook gives the same uuid)
 	def test_a_replayed_paypal_payment_gives_the_same_uuid(self):
@@ -486,7 +490,7 @@ class TestVerifyGaps(AnalyticsTestCase):
 			paypal_plan_id="P-TEST",
 		)
 		row = make_site("asha.rarebooks.cc", time_zone="UTC")
-		checkout = self.checkout(row, plan, order_reference=None)
+		checkout = self.checkout(row, plan)
 		subscription = {"id": "I-1", "status": "ACTIVE", "billing_info": {}}
 		payment = {"time": datetime(2026, 11, 28, 9), "amount": Decimal("10.00"), "currency": "USD"}
 		billing.apply_paypal(row, subscription, plan, payment, checkout)
@@ -494,6 +498,8 @@ class TestVerifyGaps(AnalyticsTestCase):
 
 		uuids = {batch[0]["uuid"] for batch in self.batches("payment_confirmed")}
 		self.assertEqual(len(uuids), 1)
+		[(_method, kwargs), *_] = [job for job in self.jobs if job[0] == SEND]
+		self.assertEqual(kwargs["job_id"], f"posthog:{uuids.pop()}")
 
 	# covers: AC-14 (amount, currency)
 	def test_amount_edges(self):

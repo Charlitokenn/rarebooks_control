@@ -18,7 +18,7 @@ from frappe.utils.password import update_password
 
 from rarebooks_control import bulk_import
 from rarebooks_control.signing import utc_now
-from rarebooks_control.tests.control import make_plan
+from rarebooks_control.tests.control import make_monthly_plan, make_plan
 from rarebooks_control.tests.data_model import BILLING_MANAGER, make_role_users, make_site
 from rarebooks_control.tests.test_bulk_import import TYPES
 
@@ -120,13 +120,17 @@ def prepare_lipa_namba(time_zone: str = "") -> dict:
 	set_default(f"{BILLING_MANAGER}_otplogin", 1)
 	frappe.db.set_value("User", BILLING_MANAGER, "time_zone", time_zone or None)
 
-	if not frappe.db.exists(
-		"Books Plan", {"provider": "ClickPesa", "billing_period": "Yearly", "enabled": 1, "test_only": 0}
-	):
-		make_plan(amount=120000)
+	for period, make in (("Monthly", make_monthly_plan), ("Yearly", make_plan)):
+		plan = {"provider": "Lipa Namba", "billing_period": period, "enabled": 1, "test_only": 0}
+		if not frappe.db.exists("Books Plan", plan):
+			make()
 	tag = secrets.token_hex(4)
 	site = make_site(
-		f"ui-lipa-{tag}.example.com", time_zone="Africa/Nairobi", company_name=f"Duka {tag}"
+		f"ui-lipa-{tag}.example.com",
+		time_zone="Africa/Nairobi",
+		company_name=f"Duka {tag}",
+		monthly_price_tzs=35000,
+		yearly_price_tzs=350000,
 	).name
 	record = frappe.get_doc(
 		{"doctype": "Books Lipa Namba Payment", "site": site, "transaction_id": f"UI{tag.upper()}X"}

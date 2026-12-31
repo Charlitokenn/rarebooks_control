@@ -40,6 +40,7 @@ class BooksHostedSite(Document):
 		domain_status: DF.Literal["", "Working", "Active", "Failed"]
 		domain_step: DF.Literal["", "DNS", "Frappe Cloud", "Certificate", "Ping", "Primary", "Cleanup"]
 		domain_step_started_on: DF.Datetime | None
+		ended_email_for: DF.Date | None
 		exempt: DF.Check
 		failing_alerted: DF.Check
 		failing_since: DF.Datetime | None
@@ -47,18 +48,20 @@ class BooksHostedSite(Document):
 		last_payment_on: DF.Datetime | None
 		last_push_error: DF.SmallText | None
 		last_pushed_on: DF.Datetime | None
+		monthly_price_tzs: DF.Int
 		next_push_on: DF.Datetime | None
 		owner_email: DF.Data | None
 		paid_until: DF.Date | None
 		pending_secret: DF.Password | None
 		pool_built_on: DF.Datetime | None
 		pool_status: DF.Literal["", "Building", "Ready", "Claimed"]
-		provider: DF.Literal["", "ClickPesa", "PayPal", "Lipa Namba"]
+		provider: DF.Literal["", "PayPal", "Lipa Namba"]
 		provider_reference: DF.Data | None
 		push_attempts: DF.Int
 		push_status: DF.Literal["Synced", "Pending", "Failing"]
 		pushed_version: DF.Int
 		removed_on: DF.Datetime | None
+		renew_email_for: DF.Date | None
 		rotation_started_on: DF.Datetime | None
 		site: DF.Data
 		site_url: DF.Data
@@ -67,6 +70,7 @@ class BooksHostedSite(Document):
 		subdomain: DF.Data | None
 		time_zone: DF.Data | None
 		trial_ends_on: DF.Date | None
+		yearly_price_tzs: DF.Int
 	# end: auto-generated types
 
 	def validate(self):
@@ -78,9 +82,6 @@ class BooksHostedSite(Document):
 			frappe.throw(_("A hosted site needs its owner's email."))
 		if not (self.site_url or "").startswith("https://"):
 			frappe.throw(_("The site URL must start with https://"))
-		# A ClickPesa payment always buys one year (spec 0008 AC-8, AC-14).
-		if self.provider == "ClickPesa" and self.billing_period != "Yearly":
-			frappe.throw(_("A ClickPesa site is billed yearly. Set the billing period to Yearly."))
 		# MariaDB's unique index allows many NULLs but only one empty string (spec 0012 AC-2).
 		if not self.subdomain:
 			self.subdomain = None

@@ -16,8 +16,8 @@ from frappe.utils import getdate, now_datetime
 from werkzeug.wrappers import Response
 
 from rarebooks_control import billing, removal, signing
+from rarebooks_control.pricing import price_for
 from rarebooks_control.providers import cloudflare, paypal
-from rarebooks_control.providers.clickpesa import ClickPesaError
 from rarebooks_control.providers.paypal import PayPalError
 from rarebooks_control.rarebooks_control.doctype.books_lipa_namba_settings import books_lipa_namba_settings
 from rarebooks_control.rarebooks_control.doctype.books_plan.books_plan import CURRENCY_STEP
@@ -25,7 +25,8 @@ from rarebooks_control.state import site_state
 
 SITE = "Books Hosted Site"
 CHECKOUT = "Books Checkout"
-PROVIDERS = ("ClickPesa", "PayPal")
+# Lipa Namba is paid by phone and confirmed in desk, so only PayPal has a checkout (spec 0053 AC-7).
+PROVIDERS = ("PayPal",)
 BILLING_PERIODS = ("Monthly", "Yearly")
 FACTS = ("trial_ends_on", "time_zone", "language", "company_name")
 FACT_LENGTH = 140
@@ -49,7 +50,7 @@ def get_state() -> Response:
 	state = {**site_state(row), "issued_at": request.issued_at}
 	content = {"state": state, "plans": offered_plans(row)}
 	if LIPA_NAMBA_HASH in request.body:
-		# Spec 0035 AC-8: only a ClickPesa site sends the key; one without it (PayPal, an older release) gets no block.
+		# Spec 0035 AC-8: only a Tanzanian site sends the key; one without it (PayPal, an older release) gets no block.
 		content["lipa_namba"] = books_lipa_namba_settings.state_block(request.body.get(LIPA_NAMBA_HASH))
 	return request.answer(content)
 
@@ -91,7 +92,7 @@ def create_checkout() -> Response:
 	else:
 		try:
 			billing.new_checkout(row, plan, return_url, token_hash(token))
-		except (ClickPesaError, PayPalError) as error:
+		except PayPalError as error:
 			frappe.db.rollback()
 			frappe.log_error("Billing: create_checkout could not reach the provider", str(error))
 			return request.answer({}, PROVIDER_FAILED)
@@ -114,7 +115,7 @@ def report_lipa_namba() -> Response:
 
 def _has_live_subscription(row) -> bool:
 	"""The site's current PayPal subscription is `ACTIVE` or `APPROVED` at PayPal, read live (AC-5).
-	Refused for either provider, so a PayPal subscriber can't also pay a ClickPesa year by mistake."""
+	Checked before a checkout and before a Lipa Namba confirm, so nobody pays twice by mistake."""
 	if row.provider != "PayPal" or not row.provider_reference:
 		return False
 	subscription = paypal.get_subscription(row.provider_reference)
@@ -122,7 +123,8 @@ def _has_live_subscription(row) -> bool:
 
 
 def offered_plans(row) -> list[dict]:
-	"""Every enabled plan; a test plan only for a site that allows them, and there it replaces the real one."""
+	"""Every enabled plan at this site's own price (spec 0053 AC-3); a test plan only for a site that allows them,
+	and there it replaces the real one."""
 	plans = {}
 	for plan in _enabled_plans():
 		if plan.test_only and not row.allow_test_plans:
@@ -134,7 +136,7 @@ def offered_plans(row) -> list[dict]:
 		{
 			"provider": plan.provider,
 			"billing_period": plan.billing_period,
-			"amount": json_amount(plan.amount, plan.currency),
+			"amount": json_amount(price_for(row, plan), plan.currency),
 			"currency": plan.currency,
 			"label": plan.label,
 		}

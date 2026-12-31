@@ -1,12 +1,11 @@
-"""Provider webhooks (spec 0008 AC-7, AC-9). A webhook only says "go and look": its body is checked, stored and
-deduplicated, and then `billing.confirm_*` asks the provider for the truth."""
+"""The PayPal webhook (spec 0008 AC-9). A webhook only says "go and look": its body is checked, stored and
+deduplicated, and then `billing.confirm_paypal` asks the provider for the truth."""
 
 import frappe
 from frappe import _
 from werkzeug.wrappers import Response
 
 from rarebooks_control import billing, signing
-from rarebooks_control.providers import clickpesa as clickpesa_api
 from rarebooks_control.providers import paypal as paypal_api
 
 EVENT = "Books Payment Event"
@@ -22,50 +21,6 @@ SUBSCRIPTION_EVENTS = (
 SALE_COMPLETED = "PAYMENT.SALE.COMPLETED"
 PAYMENT_FAILED = "BILLING.SUBSCRIPTION.PAYMENT.FAILED"
 REFUND_EVENTS = ("PAYMENT.SALE.REFUNDED", "PAYMENT.SALE.REVERSED")
-
-
-@frappe.whitelist(allow_guest=True, methods=["POST"])
-def clickpesa() -> Response:
-	if signing.over_limit("clickpesa", frappe.local.request_ip, 300):
-		return answer("rate_limited", 429)
-	raw, body = signing.read_body()
-	if body is None or not clickpesa_api.is_valid_checksum(body):
-		return unauthorized()
-	data, event_type = body.get("data"), body.get("event")
-	payment_id = data.get("id") if isinstance(data, dict) else None
-	order = data.get("orderReference") if isinstance(data, dict) else None
-	if not isinstance(payment_id, str) or not isinstance(event_type, str) or not isinstance(order, str):
-		return answer("bad_request", BAD_REQUEST)
-
-	event_id = f"clickpesa:{payment_id}:{event_type}"
-	event = frappe.db.get_value(EVENT, {"event_id": event_id}, ["name", "outcome"], as_dict=True)
-	if event and event.outcome:
-		return answer("duplicate")
-	if not event:
-		try:
-			event = billing.store_event(event_id, "ClickPesa", event_type, raw)
-		except frappe.DuplicateEntryError:
-			# The same delivery is being handled right now; ask ClickPesa to send it again later.
-			frappe.db.rollback()
-			return answer("busy", UNAVAILABLE)
-
-	checkout = frappe.db.get_value("Books Checkout", {"order_reference": order}, "name")
-	if not checkout:
-		doc = frappe.get_doc(EVENT, event.name)
-		billing.alert_ops(
-			_("ClickPesa payment for an unknown order {0}").format(order),
-			_("No checkout has this order reference. Refund it, or restore the site and apply it by hand."),
-			item=data,
-		)
-		return answer(billing.finish(doc, "Unknown").lower())
-
-	try:
-		outcome = billing.confirm_clickpesa(checkout, event.name)
-	except clickpesa_api.ClickPesaError as error:
-		frappe.db.rollback()
-		frappe.log_error("ClickPesa: payment status query failed", str(error))
-		return answer("provider_unavailable", UNAVAILABLE)
-	return answer(outcome.lower())
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -149,7 +104,7 @@ def _site_of(value) -> str | None:
 
 
 def unauthorized() -> Response:
-	"""A checksum or verify failure: counted for the hourly signature failure alert (spec 0008 AC-22)."""
+	"""A verify failure: counted for the hourly signature failure alert (spec 0008 AC-22)."""
 	signing.note_signature_failure()
 	return answer("unauthorized", UNAUTHORIZED)
 

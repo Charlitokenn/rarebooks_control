@@ -38,7 +38,7 @@ class SettingsTestCase(IntegrationTestCase):
 	def setUp(self):
 		reset_billing()
 		frappe.db.delete("Books Plan")
-		self.plan = make_plan(amount=120000)
+		self.plan = make_plan()
 		self.paths = []
 		self.addCleanup(self.remove_files)
 
@@ -75,7 +75,6 @@ class SettingsTestCase(IntegrationTestCase):
 				"number": NUMBER,
 				"account_name": "LIPA DUKA LA MFANO",
 				"whatsapp_number": WHATSAPP,
-				"image_amount": None,
 				**values,
 			}
 		)
@@ -140,17 +139,6 @@ class IntegrationTestSettings(SettingsTestCase):
 			100,
 		):
 			self.assertRaisesRegex(frappe.ValidationError, "2 MB", self.save)
-
-	def test_the_image_amount_must_match_the_yearly_plan(self):
-		# covers: AC-7 (300,000 on the image while the plan is 120,000 is refused; a test plan doesn't count)
-		make_plan(amount=1000, test_only=1)
-		with self.assertRaises(frappe.ValidationError) as refused:
-			self.save(image_amount=300000)
-		self.assertIn(
-			"The image shows 300,000 but the ClickPesa Yearly plan is 120,000", str(refused.exception)
-		)
-		self.assertEqual(self.save(image_amount=120000).image_amount, 120000)
-		self.assertFalse(self.save(enabled=0, image_amount=300000).enabled)
 
 
 class IntegrationTestSettingsPermissions(SettingsTestCase):
