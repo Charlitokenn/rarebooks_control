@@ -16,8 +16,8 @@
   {
    "name": "push with spaces, as json.dumps writes it",
    "secret": "5f0c3e1a9b7d24e68c1f0a3b5d7e9f21436587a9bcdef0123456789abcdef012",
-   "body": "{\"site\": \"acme.rarebooks.app\", \"issued_at\": \"2026-11-18T10:00:00+00:00\", \"paid_until\": \"2027-12-08\", \"provider\": \"ClickPesa\", \"billing_period\": \"Yearly\", \"auto_renews\": 0, \"provider_reference\": \"RB00000042\", \"exempt\": 0}",
-   "signature": "sha256=5e13c6309d770e490f115f3c5161db26a6851d4d6d3f73ac1fcbe4ea303285cb"
+   "body": "{\"site\": \"acme.rarebooks.app\", \"issued_at\": \"2026-11-18T10:00:00+00:00\", \"paid_until\": \"2027-12-08\", \"provider\": \"Lipa Namba\", \"billing_period\": \"Yearly\", \"auto_renews\": 0, \"provider_reference\": \"QAB12CD34E\", \"exempt\": 0}",
+   "signature": "sha256=8196b6688dd65b8d4b88c7a002ce5301567507632552a68ae006c3102d5a40cc"
   },
   {
    "name": "signed refusal",
