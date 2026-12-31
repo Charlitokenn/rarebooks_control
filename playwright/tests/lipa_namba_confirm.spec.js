@@ -75,7 +75,11 @@ test("the period prices the record again, and a different amount asks for a reas
 	// Unsaved changes are never confirmed at the old price.
 	await page.getByRole("button", { name: "Confirm", exact: true }).click();
 	await expect(page.getByText("Save your changes first, then confirm.")).toBeVisible();
-	await page.keyboard.press("Escape");
+	// Bootstrap ignores a close while the message is still opening.
+	await expect(async () => {
+		await page.evaluate(() => frappe.hide_msgprint(true));
+		await expect(page.locator(".modal.show")).toHaveCount(0, { timeout: 500 });
+	}).toPass();
 	await page.getByRole("button", { name: "Save", exact: true }).click();
 	await expect.poll(() => value("amount_expected")).toBe(105000);
 
