@@ -77,6 +77,8 @@ jobs:
           bench set-config -g redis_socketio redis://127.0.0.1:13000
           bench get-app --soft-link --skip-assets "$GITHUB_WORKSPACE"
           bench setup requirements --dev
+          # Frappe reads its built stylesheet list for every email; without it no email is queued.
+          bench build --app frappe
 
       - name: Create and migrate test site
         working-directory: ${{ runner.temp }}/control-bench
