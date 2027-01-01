@@ -280,7 +280,10 @@ class IntegrationTestCreateCheckout(IntegrationTestCase):
 		answer(response, secret)
 		self.assertFalse(frappe.db.exists("Books Checkout", {"site": row.name}))
 		self.create.side_effect = works
-		# The failed call rolled the site row back with it, so the shop is there again before the retry.
+		# The failed call rolled this test's own uncommitted rows back with it, so the plan and the shop are made
+		# again before the retry. A plan left committed by an earlier run is still there.
+		if not frappe.db.exists("Books Plan", {"provider": "PayPal"}):
+			make_paypal_plan()
 		row = make_site("down.rarebooks.app") if not frappe.db.exists(SITE, row.name) else row
 		secret = row.get_password("control_secret")
 		self.assertEqual(call(api.create_checkout, checkout_body(row.name), secret).status_code, 200)
