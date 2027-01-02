@@ -593,8 +593,10 @@ class IntegrationTestParallelConfirms(ConfirmTestCase):
 		self.assertTrue("already" in refused or "1020" in refused, refused)
 		self.assertEqual(frappe.db.count("Books Payment Event", {"event_id": f"lipa:{self.name}"}), 1)
 		paid_until = frappe.db.get_value(SITE, self.row.name, "paid_until")
+		# The period starts on the shop's own day, which from midnight to 03:00 there is not yet the UTC one.
+		zone = "Africa/Dar_es_Salaam"
 		self.assertEqual(
-			getdate(paid_until), paid_period_end(None, billing.statement_time(paid_on, None), None, None, 12)
+			getdate(paid_until), paid_period_end(None, billing.statement_time(paid_on, zone), None, zone, 12)
 		)
 
 
